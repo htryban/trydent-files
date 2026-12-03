@@ -1,0 +1,219 @@
+package com.trydent.files.core.settings
+
+import android.content.Context
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.trydent.files.core.search.SearchExclusions
+import com.trydent.files.core.vfs.FsLocation
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+enum class ThemeMode { System, Light, Dark }
+enum class SortBy(val label: String, val ascLabel: String, val descLabel: String) {
+    Name("Name", "A to Z", "Z to A"),
+    Date("Date modified", "Oldest first", "Newest first"),
+    Size("Size", "Smallest first", "Largest first"),
+    Type("Type", "A to Z", "Z to A"),
+}
+
+/** A sort order: the default for every folder, or one remembered for a single folder. */
+data class SortSpec(val by: SortBy, val descending: Boolean) {
+    val label: String get() = "${by.label} · ${if (descending) by.descLabel else by.ascLabel}"
+    fun encode() = "${by.name}:${if (descending) 1 else 0}"
+
+    companion object {
+        val DEFAULT = SortSpec(SortBy.Date, descending = true)
+        fun decode(s: String?): SortSpec? {
+            if (s == null) return null
+            val by = runCatching { SortBy.valueOf(s.substringBefore(':')) }.getOrNull() ?: return null
+            return SortSpec(by, s.substringAfter(':') == "1")
+        }
+    }
+}
+enum class ViewMode { List, Grid }
+
+data class AppSettings(
+    val themeMode: ThemeMode = ThemeMode.System,
+    val dynamicColor: Boolean = true,
+    val pureBlack: Boolean = false,
+    val showHidden: Boolean = false,
+    val foldersFirst: Boolean = true,
+    /** Sort order for folders without one of their own. */
+    val defaultSort: SortSpec = SortSpec.DEFAULT,
+    val viewMode: ViewMode = ViewMode.List,
+    /** Set once root was granted: reconnect silently on launch. */
+    val rootEnabled: Boolean = false,
+    /** User hid the Home root card (non-rooted device). */
+    val rootCardHidden: Boolean = false,
+    /** Package of a root manager the user linked by hand (hidden or renamed managers). */
+    val linkedManager: String? = null,
+    /** Keep a private index of file names for instant search. */
+    val searchIndex: Boolean = false,
+    /** The user answered the "build an index?" prompt (either way). */
+    val searchIndexPrompted: Boolean = false,
+    /** Also index system partitions through root. */
+    val searchIndexSystem: Boolean = false,
+    val recentSearches: List<String> = emptyList(),
+    /** Kept out of search and the index (see [SearchExclusions]), sorted by path. */
+    val searchExcluded: List<FsLocation> = emptyList(),
+    /** Two Browse panes side by side on wide screens (unfolded). */
+    val dualPane: Boolean = true,
+)
+
+private val Context.dataStore by preferencesDataStore("settings")
+
+class SettingsRepository(context: Context, private val scope: CoroutineScope) {
+    private val store = context.dataStore
+
+    private object K {
+        val theme = stringPreferencesKey("theme")
+        val dynamic = booleanPreferencesKey("dynamic_color")
+        val black = booleanPreferencesKey("pure_black")
+        val hidden = booleanPreferencesKey("show_hidden")
+        val foldersFirst = booleanPreferencesKey("folders_first")
+        val defaultSort = stringPreferencesKey("default_sort")
+        val view = stringPreferencesKey("view_mode")
+        val root = booleanPreferencesKey("root_enabled")
+        val rootCardHidden = booleanPreferencesKey("root_card_hidden")
+        val linkedManager = stringPreferencesKey("linked_manager")
+        val searchIndex = booleanPreferencesKey("search_index")
+        val searchIndexPrompted = booleanPreferencesKey("search_index_prompted")
+        val searchIndexSystem = booleanPreferencesKey("search_index_system")
+        val recentSearches = stringPreferencesKey("recent_searches")
+        val searchExcluded = stringSetPreferencesKey("search_excluded")
+        val dualPane = booleanPreferencesKey("dual_pane")
+    }
+
+    private val _loaded = MutableStateFlow(false)
+    /** True once the stored values have been read (the splash screen waits for it). */
+    val loaded: StateFlow<Boolean> = _loaded
+
+    val settings: StateFlow<AppSettings> = store.data.map { p -> p.toSettings() }
+        .onEach { _loaded.value = true }
+        .stateIn(scope, SharingStarted.Eagerly, AppSettings())
+
+    /** Reads the stored settings (the StateFlow starts with defaults until DataStore loads). */
+    suspend fun load(): AppSettings = store.data.first().toSettings()
+
+    private fun Preferences.toSettings() = AppSettings(
+        themeMode = this[K.theme]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.System,
+        dynamicColor = this[K.dynamic] ?: true,
+        pureBlack = this[K.black] ?: false,
+        showHidden = this[K.hidden] ?: false,
+        foldersFirst = this[K.foldersFirst] ?: true,
+        defaultSort = SortSpec.decode(this[K.defaultSort]) ?: SortSpec.DEFAULT,
+        viewMode = this[K.view]?.let { runCatching { ViewMode.valueOf(it) }.getOrNull() } ?: ViewMode.List,
+        rootEnabled = this[K.root] ?: false,
+        rootCardHidden = this[K.rootCardHidden] ?: false,
+        linkedManager = this[K.linkedManager]?.takeIf { it.isNotBlank() },
+        searchIndex = this[K.searchIndex] ?: false,
+        searchIndexPrompted = this[K.searchIndexPrompted] ?: false,
+        searchIndexSystem = this[K.searchIndexSystem] ?: false,
+        recentSearches = this[K.recentSearches]?.split('\n')?.filter { it.isNotBlank() } ?: emptyList(),
+        searchExcluded = this[K.searchExcluded].orEmpty().mapNotNull(SearchExclusions::decode)
+            .sortedWith(compareBy({ it.path.lowercase() }, { it.fsId })),
+        dualPane = this[K.dualPane] ?: true,
+    )
+
+    /**
+     * Writes go through one queue, applied in the order they were made: separately launched edits
+     * can land in either order, and a later change must never be overwritten by an earlier one.
+     */
+    private val edits = Channel<(MutablePreferences) -> Unit>(Channel.UNLIMITED).also { ch ->
+        scope.launch { for (block in ch) store.edit(block) }
+    }
+
+    private fun set(block: (MutablePreferences) -> Unit) {
+        edits.trySend(block)
+    }
+
+    fun setThemeMode(v: ThemeMode) = set { it[K.theme] = v.name }
+    fun setDynamicColor(v: Boolean) = set { it[K.dynamic] = v }
+    fun setPureBlack(v: Boolean) = set { it[K.black] = v }
+    fun setShowHidden(v: Boolean) = set { it[K.hidden] = v }
+    fun setFoldersFirst(v: Boolean) = set { it[K.foldersFirst] = v }
+    fun setDefaultSort(spec: SortSpec) = set { it[K.defaultSort] = spec.encode() }
+    fun setViewMode(v: ViewMode) = set { it[K.view] = v.name }
+    fun setRootEnabled(v: Boolean) = set { it[K.root] = v }
+    fun setRootCardHidden(v: Boolean) = set { it[K.rootCardHidden] = v }
+    fun setSearchIndex(on: Boolean) = set { it[K.searchIndex] = on; it[K.searchIndexPrompted] = true }
+    fun dismissIndexPrompt() = set { it[K.searchIndexPrompted] = true }
+    /** Index off and the opt-in question unanswered, as on a fresh install. */
+    fun resetSearchIndex() = set { it[K.searchIndex] = false; it.remove(K.searchIndexPrompted) }
+    fun setSearchIndexSystem(v: Boolean) = set { it[K.searchIndexSystem] = v }
+    fun setDualPane(v: Boolean) = set { it[K.dualPane] = v }
+
+    fun addRecentSearch(q: String) {
+        val t = q.trim().replace('\n', ' ')
+        if (t.length < 2) return
+        set {
+            val old = it[K.recentSearches]?.split('\n')?.filter { s -> s.isNotBlank() } ?: emptyList()
+            it[K.recentSearches] = (listOf(t) + old.filterNot { s -> s.equals(t, true) }).take(8).joinToString("\n")
+        }
+    }
+
+    fun removeRecentSearch(q: String) = set {
+        val old = it[K.recentSearches]?.split('\n')?.filter { s -> s.isNotBlank() } ?: emptyList()
+        it[K.recentSearches] = old.filterNot { s -> s == q }.joinToString("\n")
+    }
+
+    fun clearRecentSearches() = set { it.remove(K.recentSearches) }
+
+    /** Keep these out of search and the index. */
+    fun excludeFromSearch(locations: List<FsLocation>) = set { p ->
+        val old = p[K.searchExcluded].orEmpty()
+        p[K.searchExcluded] = old + locations.map { SearchExclusions.encode(it.copy(path = SearchExclusions.clean(it.path))) }
+    }
+
+    /** Search [location] again (it, and what's inside it, unless excluded separately). */
+    fun includeInSearch(location: FsLocation) = set { p ->
+        val old = p[K.searchExcluded].orEmpty()
+        val left = old.filterNot { s -> SearchExclusions.decode(s)?.let { SearchExclusions.same(it, location) } ?: true }.toSet()
+        if (left.isEmpty()) p.remove(K.searchExcluded) else p[K.searchExcluded] = left
+    }
+
+    fun clearSearchExclusions() = set { it.remove(K.searchExcluded) }
+
+    suspend fun setLinkedManager(pkg: String?) {
+        store.edit { if (pkg.isNullOrBlank()) it.remove(K.linkedManager) else it[K.linkedManager] = pkg }
+    }
+}
+
+private val Context.folderSortStore by preferencesDataStore("folder_sort")
+
+/**
+ * Sort orders the user picked for single folders (and categories), keyed by location.
+ * Only differences from the default are stored.
+ */
+class FolderSortStore(context: Context, private val scope: CoroutineScope) {
+    private val store = context.folderSortStore
+
+    val orders: StateFlow<Map<String, SortSpec>> = store.data
+        .map { p -> p.asMap().mapNotNull { (k, v) -> SortSpec.decode(v as? String)?.let { k.name to it } }.toMap() }
+        .stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
+    /** In order, like [SettingsRepository]'s writes: quick successive picks must end on the last one. */
+    private val edits = Channel<(MutablePreferences) -> Unit>(Channel.UNLIMITED).also { ch ->
+        scope.launch { for (block in ch) store.edit(block) }
+    }
+
+    fun set(key: String, spec: SortSpec, default: SortSpec) {
+        edits.trySend { if (spec == default) it.remove(stringPreferencesKey(key)) else it[stringPreferencesKey(key)] = spec.encode() }
+    }
+
+    fun reset(key: String) { edits.trySend { it.remove(stringPreferencesKey(key)) } }
+    fun resetAll() { edits.trySend { it.clear() } }
+}
