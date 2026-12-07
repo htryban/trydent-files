@@ -57,6 +57,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -448,6 +449,21 @@ fun BrowserScreen(location: FsLocation) {
                                         },
                                     )
                                 }
+                                val isStart = settings.startFolder == location
+                                DropdownMenuItem(
+                                    text = { Text(if (isStart) "Don't open here at start" else "Open here at start") },
+                                    leadingIcon = { Icon(Icons.Rounded.Home, null) },
+                                    onClick = {
+                                        menu = false
+                                        if (isStart) {
+                                            c.settings.setStartFolder(null)
+                                            c.ops.message("Trydent Files opens on Home again")
+                                        } else {
+                                            c.settings.setStartFolder(location)
+                                            c.ops.message("Trydent Files opens in $title from now on")
+                                        }
+                                    },
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Refresh") },
                                     leadingIcon = { Icon(Icons.Rounded.Refresh, null) },

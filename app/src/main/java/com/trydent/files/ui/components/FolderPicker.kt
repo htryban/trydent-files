@@ -96,11 +96,17 @@ private sealed interface Listing {
 /**
  * Full-screen picker for folders on this device's storage. Each folder has a checkbox; the picks
  * stay while moving around, and Done hands them all back. Picking a folder takes in its subfolders.
- * With root access, a toggle shows the whole device (as root) next to the storage volumes.
+ * With [single], one folder at a time (its subfolders aren't taken in). With root access, a toggle shows the whole device (as root) next to the storage volumes.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun FolderPickerDialog(initial: List<FsLocation>, onDismiss: () -> Unit, onDone: (List<FsLocation>) -> Unit) {
+fun FolderPickerDialog(
+    initial: List<FsLocation>,
+    onDismiss: () -> Unit,
+    onDone: (List<FsLocation>) -> Unit,
+    /** One folder only: a tap on a checkbox replaces the pick, and Done needs exactly one. */
+    single: Boolean = false,
+) {
     val c = LocalAppContainer.current
     val settings by c.settings.settings.collectAsStateWithLifecycle()
     val root by c.root.state.collectAsStateWithLifecycle()
@@ -148,6 +154,12 @@ fun FolderPickerDialog(initial: List<FsLocation>, onDismiss: () -> Unit, onDone:
     }
 
     fun toggle(loc: FsLocation) {
+        if (single) {
+            val was = loc in picked
+            picked.clear()
+            if (!was) picked += loc
+            return
+        }
         if (picked.remove(loc)) return
         // A folder takes in its subfolders: drop picks inside it.
         picked.removeAll { covers(loc, it) }
@@ -168,7 +180,7 @@ fun FolderPickerDialog(initial: List<FsLocation>, onDismiss: () -> Unit, onDone:
                     },
                     title = {
                         Column {
-                            Text("Choose folders")
+                            Text(if (single) "Choose a folder" else "Choose folders")
                             Text(
                                 at?.displayPath(volumes) ?: "Storage",
                                 style = MaterialTheme.typography.bodySmall,
@@ -188,7 +200,7 @@ fun FolderPickerDialog(initial: List<FsLocation>, onDismiss: () -> Unit, onDone:
                     ) {
                         Text(
                             when (picked.size) {
-                                0 -> "No folders chosen"
+                                0 -> if (single) "No folder chosen" else "No folders chosen"
                                 1 -> picked[0].name
                                 else -> "${picked.size} folders"
                             },
@@ -199,7 +211,7 @@ fun FolderPickerDialog(initial: List<FsLocation>, onDismiss: () -> Unit, onDone:
                         )
                         TextButton(onClick = onDismiss) { Text("Cancel") }
                         Spacer(Modifier.width(8.dp))
-                        Button(onClick = { onDone(picked.toList()) }) { Text("Done") }
+                        Button(onClick = { onDone(picked.toList()) }, enabled = !single || picked.size == 1) { Text("Done") }
                     }
                 }
             },
@@ -222,6 +234,7 @@ fun FolderPickerDialog(initial: List<FsLocation>, onDismiss: () -> Unit, onDone:
                         bottom = pad.calculateBottomPadding(),
                         onOpen = { at = it },
                         onToggle = ::toggle,
+                        single = single,
                     )
                 }
             }
@@ -253,6 +266,7 @@ private fun PickerContent(
     bottom: Dp,
     onOpen: (FsLocation) -> Unit,
     onToggle: (FsLocation) -> Unit,
+    single: Boolean,
 ) {
     val loc = at
     if (loc == null) {
@@ -286,7 +300,7 @@ private fun PickerContent(
         is Listing.Failed -> EmptyState(Icons.Rounded.FolderOff, "Can't open this folder", l.message, Modifier.padding(bottom = bottom))
         is Listing.Ready -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 8.dp)) {
             item(key = "\u0000this") {
-                val inherited = picked.any { it != loc && covers(it, loc) }
+                val inherited = !single && picked.any { it != loc && covers(it, loc) }
                 PickerRow(
                     icon = Icons.Rounded.Folder,
                     title = "This folder",
@@ -307,7 +321,7 @@ private fun PickerContent(
                 )
             }
             items(l.folders, key = { it.path }) { f ->
-                val inherited = picked.any { covers(it, loc) }
+                val inherited = !single && picked.any { covers(it, loc) }
                 PickerRow(
                     icon = Icons.Rounded.Folder,
                     title = f.name,

@@ -17,7 +17,7 @@ import com.trydent.files.ui.theme.TrydentTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val container = (application as TrydentApp).container
-        installSplashScreen().setKeepOnScreenCondition { !container.settings.loaded.value }
+        installSplashScreen().setKeepOnScreenCondition { !container.settings.settings.value.loaded }
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         applyDebugExtras(intent)
@@ -38,9 +38,18 @@ class MainActivity : ComponentActivity() {
         expandAudioIfAsked(intent)
     }
 
+    /** Home gesture, Recents or another app: the user left on purpose, so the app keeps its place. */
+    private var leftOnPurpose = false
+
+    override fun onResume() {
+        super.onResume()
+        leftOnPurpose = false
+    }
+
     // Picture-in-picture for the video player (see ui/video/VideoPip.kt).
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        leftOnPurpose = true
         VideoPip.onUserLeaveHint(this, (application as TrydentApp).container.video)
     }
 
@@ -51,6 +60,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        // Back out of the app (Android 12+ keeps the activity): the next launch opens at the start folder again.
+        val container = (application as TrydentApp).container
+        if (!leftOnPurpose && !isChangingConfigurations && !isInPictureInPictureMode && AppStart.atBrowseRoot() &&
+            container.settings.settings.value.startFolder != null
+        ) AppStart.reset()
         VideoPip.onStop(this, (application as TrydentApp).container.video)
     }
 
@@ -84,6 +98,19 @@ class MainActivity : ComponentActivity() {
             else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
+}
+
+/** Opening at the start folder (Settings › Browsing › Open at start) again after the user backed out of the app. */
+object AppStart {
+    /**
+     * True when Back would leave the app: the Browse tab at the root (Home) of the active pane. AppRoot
+     * provides it; it's read when the activity stops, so it is never stale.
+     */
+    var atBrowseRoot: () -> Boolean = { false }
+    /** Bumped to throw the navigation away and build a fresh one. */
+    val generation = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    fun reset() { generation.value++ }
 }
 
 /** Debug-only command channel from intents into the Compose navigation. */

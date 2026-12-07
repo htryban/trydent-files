@@ -89,10 +89,11 @@ class NavState(
         if (tab == Tab.Browse) panes[pane] else others.getValue(tab)
 
     companion object {
-        fun initial(primaryPath: String) = NavState(
+        /** Pane 0 opens in [start] when there is one, with Home behind it. */
+        fun initial(primaryPath: String, start: FsLocation? = null) = NavState(
             tab = Tab.Browse,
             panes = listOf(
-                mutableStateListOf(Route.Home),
+                if (start == null) mutableStateListOf(Route.Home) else mutableStateListOf(Route.Home, Route.Browse(start)),
                 // The second pane starts in internal storage: it's usually the other end of a transfer.
                 mutableStateListOf(Route.Home, Route.Browse(FsLocation(LocalFileSystem.ID, primaryPath))),
             ),

@@ -13,6 +13,15 @@ import com.trydent.files.core.settings.BackupSummary
 import com.trydent.files.ui.LocalNavigator
 import com.trydent.files.ui.Route
 import kotlinx.serialization.json.JsonObject
+import androidx.compose.runtime.produceState
+import com.trydent.files.AppContainer
+import com.trydent.files.core.storage.Volume
+import com.trydent.files.core.vfs.FsLocation
+import com.trydent.files.core.vfs.LocalFileSystem
+import com.trydent.files.core.vfs.RootFileSystem
+import com.trydent.files.ui.components.FolderPickerDialog
+import com.trydent.files.ui.components.displayPath
+import androidx.compose.material.icons.rounded.Home
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -80,6 +89,11 @@ import com.trydent.files.ui.components.tone
 import com.trydent.files.ui.theme.Accent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.rounded.PieChart
+import com.trydent.files.core.settings.StorageCardStyle
+import com.trydent.files.ui.components.AppBottomSheet
+import com.trydent.files.ui.home.StorageCardThumb
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.automirrored.rounded.Sort
@@ -117,12 +131,15 @@ fun SettingsScreen() {
     var access by remember { mutableStateOf(c.storage.hasAllFilesAccess) }
     var rootInfo by remember { mutableStateOf<String?>(null) }
     var sortDialog by remember { mutableStateOf(false) }
+    var startDialog by remember { mutableStateOf(false) }
+    val volumes by produceState<List<Volume>>(emptyList()) { value = c.storage.volumes() }
     val listState = rememberLazyListState()
     val sectionAt = remember { HashMap<String, Int>() }
     val connections by c.network.connections.collectAsStateWithLifecycle()
     val netStatus by c.index.networkStatus.collectAsStateWithLifecycle()
     val driveAccounts by c.drive.accounts.collectAsStateWithLifecycle()
     var resetCategoriesDialog by remember { mutableStateOf(false) }
+    var storageStyleSheet by remember { mutableStateOf(false) }
     val folderOrders by c.folderSort.orders.collectAsStateWithLifecycle()
     val indexStatus by c.index.status.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -224,6 +241,11 @@ fun SettingsScreen() {
             section("Home")
             row {
                 GroupCard {
+                    GroupRow(
+                        "Storage card", Icons.Rounded.PieChart, Accent.Teal.tone(),
+                        subtitle = "${s.storageCardStyle.label}: ${s.storageCardStyle.description}",
+                        onClick = { storageStyleSheet = true },
+                    )
                     val changed = s.categoryOrder != null && s.categoryOrder != CategoryLayout.defaultKeys
                     GroupRow(
                         "Reset categories", Icons.Rounded.Category, Accent.Purple.tone(),
@@ -240,6 +262,11 @@ fun SettingsScreen() {
             section("Browsing")
             row {
                 GroupCard {
+                    GroupRow(
+                        "Open at start", Icons.Rounded.Home, Accent.Green.tone(),
+                        subtitle = s.startFolder?.let { startFolderText(c, it, volumes) } ?: "Home",
+                        onClick = { startDialog = true },
+                    )
                     GroupRow(
                         "Show hidden files", Icons.Rounded.Visibility, Accent.Blue.tone(),
                         subtitle = "Files and folders starting with a dot",
@@ -493,6 +520,33 @@ fun SettingsScreen() {
             dismissButton = { TextButton(onClick = { importing = null }) { Text("Cancel") } },
         )
     }
+    if (storageStyleSheet) AppBottomSheet(onDismissRequest = { storageStyleSheet = false }) {
+        Text(
+            "Storage card on Home",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+        )
+        StorageCardStyle.entries.forEach { style ->
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable { c.settings.setStorageCardStyle(style); storageStyleSheet = false }
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StorageCardThumb(style, Modifier.width(120.dp).height(56.dp))
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(style.label, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        style.description, style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                RadioButton(selected = style == s.storageCardStyle, onClick = null)
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
     if (resetCategoriesDialog) AlertDialog(
         onDismissRequest = { resetCategoriesDialog = false },
         title = { Text("Reset categories?") },
@@ -512,9 +566,70 @@ fun SettingsScreen() {
         },
         dismissButton = { TextButton(onClick = { resetCategoriesDialog = false }) { Text("Cancel") } },
     )
+    if (startDialog) StartFolderDialog(
+        current = s.startFolder,
+        volumes = volumes,
+        onDismiss = { startDialog = false },
+        onPick = { c.settings.setStartFolder(it); startDialog = false },
+    )
     if (sortDialog) DefaultSortDialog(s.defaultSort, onDismiss = { sortDialog = false }) {
         c.settings.setDefaultSort(it); sortDialog = false
     }
+}
+
+/** Where the app opens: local and root folders as "Internal storage › Download", others under their connection's name. */
+private fun startFolderText(c: AppContainer, loc: FsLocation, volumes: List<Volume>): String =
+    if (loc.fsId == LocalFileSystem.ID || loc.fsId == RootFileSystem.ID) loc.displayPath(volumes)
+    else (c.fileSystems.find(loc.fsId)?.label ?: "Not connected") +
+        (if (loc.path.trim('/').isEmpty()) "" else " › " + loc.path.trim('/').replace("/", " › "))
+
+@Composable
+private fun StartFolderDialog(current: FsLocation?, volumes: List<Volume>, onDismiss: () -> Unit, onPick: (FsLocation?) -> Unit) {
+    val c = LocalAppContainer.current
+    val internal = FsLocation(LocalFileSystem.ID, c.storage.primaryPath)
+    val download = FsLocation(LocalFileSystem.ID, c.storage.primaryPath + "/Download")
+    var choosing by remember { mutableStateOf(false) }
+    // The folder set now, when it's none of the shortcuts.
+    val custom = current?.takeIf { it != internal && it != download }
+    @Composable
+    fun option(label: String, selected: Boolean, onClick: () -> Unit) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(selected = selected, onClick = null)
+            Spacer(Modifier.width(12.dp))
+            Text(label)
+        }
+    }
+    // The picker takes the screen; the dialog comes back if it's cancelled.
+    if (!choosing) AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Open at start") },
+        text = {
+            Column {
+                option("Home", current == null) { onPick(null) }
+                option("Internal storage", current == internal) { onPick(internal) }
+                option("Download", current == download) { onPick(download) }
+                if (custom != null) option(startFolderText(c, custom, volumes), true) { onPick(custom) }
+                option("Choose a folder…", false) { choosing = true }
+                Text(
+                    "For a network or Google Drive folder, open it and use “Open here at start” in its ⋮ menu.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+    if (choosing) FolderPickerDialog(
+        initial = listOfNotNull(current?.takeIf { it.fsId == LocalFileSystem.ID || it.fsId == RootFileSystem.ID }),
+        single = true,
+        onDismiss = { choosing = false },
+        onDone = { picks -> choosing = false; picks.singleOrNull()?.let(onPick) },
+    )
 }
 
 @Composable

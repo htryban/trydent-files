@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
@@ -53,6 +52,15 @@ data class SortSpec(val by: SortBy, val descending: Boolean) {
 }
 enum class ViewMode { List, Grid }
 
+/** How the storage card on Home draws used and free space. */
+enum class StorageCardStyle(val label: String, val description: String) {
+    Wavy("Wavy bar", "An animated squiggly progress bar"),
+    Bar("Flat bar", "A standard progress bar, no animation"),
+    Pie("Pie chart", "File types and free space at a glance"),
+    Stacked("Stacked bar", "One bar split by file type"),
+    Grid("Grid", "100 squares, one per percent of storage"),
+}
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.System,
     val dynamicColor: Boolean = true,
@@ -66,6 +74,7 @@ data class AppSettings(
     val rootEnabled: Boolean = false,
     /** User hid the Home root card (non-rooted device). */
     val rootCardHidden: Boolean = false,
+    val storageCardStyle: StorageCardStyle = StorageCardStyle.Wavy,
     /** Package of a root manager the user linked by hand (hidden or renamed managers). */
     val linkedManager: String? = null,
     /** Keep a private index of file names for instant search. */
@@ -81,6 +90,10 @@ data class AppSettings(
     val searchExcluded: List<FsLocation> = emptyList(),
     /** Two Browse panes side by side on wide screens (unfolded). */
     val dualPane: Boolean = true,
+    /** Where the app opens, instead of Home (any file system). */
+    val startFolder: FsLocation? = null,
+    /** Set once these are the stored values, not the defaults a screen sees before DataStore has loaded. */
+    val loaded: Boolean = false,
     /** Pictures open in the app's own viewer (otherwise in another app). */
     val builtInViewer: Boolean = true,
     /** Text files (scripts, configs, Markdown, code) open in the app's own editor. */
@@ -124,6 +137,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val view = stringPreferencesKey("view_mode")
         val root = booleanPreferencesKey("root_enabled")
         val rootCardHidden = booleanPreferencesKey("root_card_hidden")
+        val storageCardStyle = stringPreferencesKey("home_storage_style")
         val linkedManager = stringPreferencesKey("linked_manager")
         val searchIndex = booleanPreferencesKey("search_index")
         val searchIndexPrompted = booleanPreferencesKey("search_index_prompted")
@@ -132,6 +146,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val recentSearches = stringPreferencesKey("recent_searches")
         val searchExcluded = stringSetPreferencesKey("search_excluded")
         val dualPane = booleanPreferencesKey("dual_pane")
+        val startFolder = stringPreferencesKey("start_folder")
         val builtInViewer = booleanPreferencesKey("builtin_viewer")
         val textEditor = booleanPreferencesKey("text_editor")
         val textWrap = booleanPreferencesKey("text_wrap")
@@ -157,13 +172,11 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     private fun Preferences.customCategories(): List<CustomCategory> =
         this[K.customCategories]?.let { runCatching { json.decodeFromString(customListSerializer, it) }.getOrNull() }.orEmpty()
 
-    private val _loaded = MutableStateFlow(false)
-    /** True once the stored values have been read (the splash screen waits for it). */
-    val loaded: StateFlow<Boolean> = _loaded
-
     val settings: StateFlow<AppSettings> = store.data.map { p -> p.toSettings() }
-        .onEach { _loaded.value = true }
         .stateIn(scope, SharingStarted.Eagerly, AppSettings())
+
+    /** True once the stored values have been read (the splash screen waits for it); [settings] holds them by then. */
+    val loaded: StateFlow<Boolean> = settings.map { it.loaded }.stateIn(scope, SharingStarted.Eagerly, false)
 
     /** Reads the stored settings (the StateFlow starts with defaults until DataStore loads). */
     suspend fun load(): AppSettings = store.data.first().toSettings()
@@ -178,6 +191,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         viewMode = this[K.view]?.let { runCatching { ViewMode.valueOf(it) }.getOrNull() } ?: ViewMode.List,
         rootEnabled = this[K.root] ?: false,
         rootCardHidden = this[K.rootCardHidden] ?: false,
+        storageCardStyle = this[K.storageCardStyle]?.let { runCatching { StorageCardStyle.valueOf(it) }.getOrNull() } ?: StorageCardStyle.Wavy,
         linkedManager = this[K.linkedManager]?.takeIf { it.isNotBlank() },
         searchIndex = this[K.searchIndex] ?: false,
         searchIndexPrompted = this[K.searchIndexPrompted] ?: false,
@@ -187,6 +201,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         searchExcluded = this[K.searchExcluded].orEmpty().mapNotNull(SearchExclusions::decode)
             .sortedWith(compareBy({ it.path.lowercase() }, { it.fsId })),
         dualPane = this[K.dualPane] ?: true,
+        startFolder = this[K.startFolder]?.let(SearchExclusions::decode),
+        loaded = true,
         builtInViewer = this[K.builtInViewer] ?: true,
         textEditor = this[K.textEditor] ?: true,
         textWrap = this[K.textWrap] ?: true,
@@ -220,6 +236,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     fun setViewMode(v: ViewMode) = set { it[K.view] = v.name }
     fun setRootEnabled(v: Boolean) = set { it[K.root] = v }
     fun setRootCardHidden(v: Boolean) = set { it[K.rootCardHidden] = v }
+    fun setStorageCardStyle(v: StorageCardStyle) = set { it[K.storageCardStyle] = v.name }
     fun setSearchIndex(on: Boolean) = set { it[K.searchIndex] = on; it[K.searchIndexPrompted] = true }
     fun dismissIndexPrompt() = set { it[K.searchIndexPrompted] = true }
     /** Index off and the opt-in question unanswered, as on a fresh install. */
@@ -230,6 +247,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         if (left.isEmpty()) p.remove(K.searchIndexNetwork) else p[K.searchIndexNetwork] = left
     }
     fun setDualPane(v: Boolean) = set { it[K.dualPane] = v }
+    fun setStartFolder(loc: FsLocation?) = set { if (loc == null) it.remove(K.startFolder) else it[K.startFolder] = SearchExclusions.encode(loc) }
     fun setBuiltInViewer(v: Boolean) = set { it[K.builtInViewer] = v }
     fun setTextEditor(v: Boolean) = set { it[K.textEditor] = v }
     fun setTextWrap(v: Boolean) = set { it[K.textWrap] = v }

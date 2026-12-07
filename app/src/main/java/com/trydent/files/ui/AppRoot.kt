@@ -88,6 +88,7 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -122,6 +123,9 @@ import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import com.trydent.files.BuildConfig
 import com.trydent.files.DebugBridge
+import com.trydent.files.AppStart
+import com.trydent.files.core.vfs.LocalFileSystem
+import com.trydent.files.core.search.SearchExclusions
 import com.trydent.files.LocalAppContainer
 import com.trydent.files.core.ops.OpProgress
 import com.trydent.files.core.root.RootDialog
@@ -178,6 +182,14 @@ private suspend fun debugAudio(c: AppContainer, arg: String) {
     }.onFailure { c.ops.message("audio: ${it.message}") }
 }
 
+/** The start folder, unless it's gone: a local folder that was deleted, or an account that was signed out. */
+private fun startFolderToOpen(c: AppContainer, start: FsLocation?): FsLocation? = when {
+    start == null -> null
+    c.fileSystems.find(start.fsId) == null -> null
+    start.fsId == LocalFileSystem.ID && !java.io.File(start.path).isDirectory -> null
+    else -> start
+}
+
 /** Wide enough for two file panes side by side (an unfolded foldable, a tablet, a phone in landscape). */
 private val DualPaneMinWidth = 800.dp
 
@@ -187,7 +199,18 @@ fun AppRoot() {
     val container = LocalAppContainer.current
     val settings by container.settings.settings.collectAsStateWithLifecycle()
     val primaryPath = container.storage.primaryPath
-    val nav = rememberSaveable(saver = NavState.saver(primaryPath)) { NavState.initial(primaryPath) }
+    // Wait for the stored settings (the splash screen covers this), so the start folder is known
+    // before the first screen and there's no Home -> folder transition.
+    if (!settings.loaded) return
+    // Not lifecycle-bound: the reset happens while the app is stopped, so it is in place before it shows again.
+    val generation by AppStart.generation.collectAsState()
+    val nav = rememberSaveable(generation, saver = NavState.saver(primaryPath)) {
+        NavState.initial(primaryPath, startFolderToOpen(container, settings.startFolder))
+    }
+    DisposableEffect(nav) {
+        AppStart.atBrowseRoot = { nav.tab == Tab.Browse && nav.panes[nav.activePane].size == 1 }
+        onDispose { AppStart.atBrowseRoot = { false } }
+    }
     val snackbar = remember { SnackbarHostState() }
     val progress by container.ops.progress.collectAsStateWithLifecycle()
     val holder = rememberSaveableStateHolder()
@@ -229,9 +252,16 @@ fun AppRoot() {
                     "index:reset" -> container.settings.resetSearchIndex()
                     "dual:force" -> forceDual = true
                     "dual:auto" -> forceDual = false
+                    // "start:<fsId>:<path>" sets the folder to open at start, "start:" clears it; "startreset" acts as if the user backed out.
+                    "startreset" -> if (settings.startFolder != null) AppStart.reset()
                     "viewer:close" -> container.viewer.close()
                     "audio:close" -> container.audio.close()
                     else -> if (cmd.startsWith("view:")) scope.launch { debugView(container, cmd.removePrefix("view:")) }
+                    else if (cmd.startsWith("homestyle:")) {
+                        com.trydent.files.core.settings.StorageCardStyle.entries
+                            .firstOrNull { it.name.equals(cmd.removePrefix("homestyle:"), ignoreCase = true) }
+                            ?.let(container.settings::setStorageCardStyle)
+                    }
                     else if (cmd.startsWith("audio:")) scope.launch { debugAudio(container, cmd.removePrefix("audio:")) }
                     else if (cmd.startsWith("video-quiet:")) scope.launch { debugVideo(container, cmd.removePrefix("video-quiet:"), quiet = true) }
                     else if (cmd.startsWith("video:")) scope.launch { debugVideo(container, cmd.removePrefix("video:")) }
@@ -245,6 +275,7 @@ fun AppRoot() {
                         }.onSuccess { container.ops.message("Debug backup $what done") }
                             .onFailure { container.ops.message("Debug backup $what failed: ${it.message}") }
                     }
+                    else if (cmd.startsWith("start:")) container.settings.setStartFolder(SearchExclusions.decode(cmd.removePrefix("start:")))
                     else active.debugCommand(cmd, nav)
                 }
             }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +50,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -100,7 +102,9 @@ import com.trydent.files.ui.category.CustomCategorySheet
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import com.trydent.files.core.storage.StorageBreakdown
 import com.trydent.files.core.storage.Volume
+import com.trydent.files.core.settings.StorageCardStyle
 import com.trydent.files.core.util.Format
 import com.trydent.files.core.vfs.FsLocation
 import com.trydent.files.core.vfs.FileKind
@@ -224,8 +228,13 @@ fun HomeScreen() {
     }
     BackHandler(enabled = editing) { finishEditing() }
 
-    LifecycleResumeEffect(Unit) {
+    val breakdown by c.storageOverview.state.collectAsStateWithLifecycle()
+    val chartStyle = settings.storageCardStyle
+    LifecycleResumeEffect(chartStyle) {
         vm.refresh()
+        if (chartStyle == StorageCardStyle.Pie || chartStyle == StorageCardStyle.Stacked || chartStyle == StorageCardStyle.Grid) {
+            c.storageOverview.refresh()
+        }
         // Module counts on the root card: modules may have changed in the manager meanwhile.
         if (c.root.isGranted) scope.launch { c.modules.refresh() }
         onPauseOrDispose { }
@@ -286,8 +295,8 @@ fun HomeScreen() {
                         SearchPill(onClick = { nav.search(SearchOrigin()) })
                         if (!state.hasAccess) AccessCard(onAllow = requestAccess)
                         val primary = state.volumes.firstOrNull { it.primary }
-                        if (primary != null) StorageHero(primary, onClick = { nav.browse(primary.location) })
-                        else Spacer(Modifier.height(212.dp))
+                        if (primary != null) StorageHero(primary, settings.storageCardStyle, breakdown, onClick = { nav.browse(primary.location) })
+                        else Spacer(Modifier.height(settings.storageCardStyle.placeholderHeight()))
                         if (!settings.rootCardHidden || root is RootState.Granted) RootCard(
                             state = root,
                             manager = manager,
@@ -480,12 +489,13 @@ private fun RootShortcut(title: String, path: String, icon: ImageVector, tone: T
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun StorageHero(v: Volume, onClick: () -> Unit) {
+private fun StorageHero(v: Volume, style: StorageCardStyle, breakdown: StorageBreakdown?, onClick: () -> Unit) {
     val (num, unit) = Format.sizeParts(v.usedBytes)
+    val scheme = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        color = scheme.primaryContainer,
+        contentColor = scheme.onPrimaryContainer,
         shape = MaterialTheme.shapes.extraLarge,
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
     ) {
@@ -493,7 +503,7 @@ private fun StorageHero(v: Volume, onClick: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconTile(
                     Icons.Rounded.PhoneAndroid,
-                    Tone(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary),
+                    Tone(scheme.primary, scheme.onPrimary),
                     size = 44.dp,
                 )
                 Spacer(Modifier.width(14.dp))
@@ -515,14 +525,49 @@ private fun StorageHero(v: Volume, onClick: () -> Unit) {
                 )
             }
             Spacer(Modifier.height(12.dp))
-            LinearWavyProgressIndicator(
-                progress = { v.usedFraction },
-                modifier = Modifier.fillMaxWidth().height(14.dp),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
-            )
-            Spacer(Modifier.height(10.dp))
-            Text("${Format.size(v.freeBytes)} free", style = MaterialTheme.typography.labelLarge)
+            val palette = rememberChartPalette()
+            // A breakdown of another volume (or none yet) leaves the chart at plain used and free.
+            val typed = breakdown?.takeIf { it.volumePath == v.path }
+            when (style) {
+                StorageCardStyle.Wavy, StorageCardStyle.Bar -> {
+                    if (style == StorageCardStyle.Wavy) LinearWavyProgressIndicator(
+                        progress = { v.usedFraction },
+                        modifier = Modifier.fillMaxWidth().height(14.dp),
+                        color = scheme.primary,
+                        trackColor = palette.free,
+                    ) else LinearProgressIndicator(
+                        progress = { v.usedFraction },
+                        modifier = Modifier.fillMaxWidth().height(12.dp),
+                        color = scheme.primary,
+                        trackColor = palette.free,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text("${Format.size(v.freeBytes)} free", style = MaterialTheme.typography.labelLarge)
+                }
+                StorageCardStyle.Pie -> {
+                    val slices = storageSlices(v, typed, palette)
+                    Row(Modifier.fillMaxWidth().height(132.dp), verticalAlignment = Alignment.CenterVertically) {
+                        StoragePie(slices, v.totalBytes, scheme.primaryContainer, 132.dp, typed = typed != null)
+                        Spacer(Modifier.width(20.dp))
+                        StorageLegendColumn(slices, Modifier.weight(1f))
+                    }
+                }
+                StorageCardStyle.Stacked -> {
+                    val slices = storageSlices(v, typed, palette)
+                    StorageStackedBar(slices, v.totalBytes, 16.dp)
+                    Spacer(Modifier.height(12.dp))
+                    // Room for the full legend from the start, so the card doesn't grow when types arrive.
+                    StorageLegendFlow(slices, Modifier.heightIn(min = 64.dp))
+                }
+                StorageCardStyle.Grid -> {
+                    val slices = storageSlices(v, typed, palette, foldBelow = 0.005f)
+                    StorageWaffle(slices, v.totalBytes)
+                    Spacer(Modifier.height(12.dp))
+                    StorageLegendFlow(slices, Modifier.heightIn(min = 42.dp))
+                }
+            }
         }
     }
 }

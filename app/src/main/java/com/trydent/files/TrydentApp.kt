@@ -37,6 +37,7 @@ import com.trydent.files.core.settings.SettingsBackup
 import com.trydent.files.core.settings.SettingsRepository
 import com.trydent.files.core.storage.CategoryRepository
 import com.trydent.files.core.storage.StorageMapHolder
+import com.trydent.files.core.storage.StorageOverview
 import com.trydent.files.core.storage.StorageRepository
 import com.trydent.files.core.util.FileOpener
 import com.trydent.files.core.vfs.FileSystems
@@ -96,6 +97,8 @@ class AppContainer(val context: Context) {
     val viewer = PhotoViewerController()
     /** Storage map scans; they outlive the screen. */
     val storageMap = StorageMapHolder(storage, root, ops.changes, scope)
+    /** File-type breakdown of internal storage for the Home card; idle until a chart style asks for it. */
+    val storageOverview = StorageOverview(context, storage, ops.changes, scope)
     /** The built-in audio player: its queue and state (the ExoPlayer itself lives in PlaybackService). */
     val audio = AudioController(context) { ops.message(it) }
     /** The built-in video player: its session and in-process ExoPlayer, while a video is open. */
