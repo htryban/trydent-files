@@ -1,5 +1,10 @@
 package com.trydent.files.ui.home
 
+import androidx.compose.ui.draw.alpha
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.foundation.layout.Box
+
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -159,7 +164,7 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
         // Root is asked for as the app starts: categories with root folders count again once it's there.
         viewModelScope.launch {
             c.root.state.map { it is RootState.Granted }.distinctUntilChanged().drop(1).collect {
-                if (c.storage.hasAllFilesAccess) loadStats(c.settings.settings.value.categories.map { it.source }.filter { s -> (s as? CategorySource.Folders)?.needsRoot == true })
+                if (c.storage.hasAllFilesAccess) loadStats(c.settings.settings.value.categories.map { it.source }.filter { s -> s.needsRoot })
             }
         }
     }
@@ -209,6 +214,7 @@ fun HomeScreen() {
     val order = remember { mutableStateListOf<String>().apply { addAll(shownKeys) } }
     val saveOrder = { c.settings.setCategoryOrder(order.toList()) }
     val reorder = rememberReorderState(order, onDropped = saveOrder)
+    LaunchedEffect(settings.loaded) { if (settings.loaded) c.settings.offerLogsCategory() }
     LaunchedEffect(shownKeys) {
         if (reorder.dragged == null && order.toList() != shownKeys) {
             order.clear()
@@ -229,10 +235,11 @@ fun HomeScreen() {
     BackHandler(enabled = editing) { finishEditing() }
 
     val breakdown by c.storageOverview.state.collectAsStateWithLifecycle()
+    val overviewLoading by c.storageOverview.loading.collectAsStateWithLifecycle()
     val chartStyle = settings.storageCardStyle
     LifecycleResumeEffect(chartStyle) {
         vm.refresh()
-        if (chartStyle == StorageCardStyle.Pie || chartStyle == StorageCardStyle.Stacked || chartStyle == StorageCardStyle.Grid) {
+        if (chartStyle.needsBreakdown()) {
             c.storageOverview.refresh()
         }
         // Module counts on the root card: modules may have changed in the manager meanwhile.
@@ -295,8 +302,13 @@ fun HomeScreen() {
                         SearchPill(onClick = { nav.search(SearchOrigin()) })
                         if (!state.hasAccess) AccessCard(onAllow = requestAccess)
                         val primary = state.volumes.firstOrNull { it.primary }
-                        if (primary != null) StorageHero(primary, settings.storageCardStyle, breakdown, onClick = { nav.browse(primary.location) })
-                        else Spacer(Modifier.height(settings.storageCardStyle.placeholderHeight()))
+                        // Loading: the same card, empty, with a spinner, so nothing below moves when it fills in.
+                        val chartLoading = chartStyle.needsBreakdown() && breakdown == null && overviewLoading
+                        StorageHero(
+                            primary, chartStyle, breakdown,
+                            loading = primary == null || chartLoading,
+                            onClick = { primary?.let { nav.browse(it.location) } },
+                        )
                         if (!settings.rootCardHidden || root is RootState.Granted) RootCard(
                             state = root,
                             manager = manager,
@@ -489,11 +501,15 @@ private fun RootShortcut(title: String, path: String, icon: ImageVector, tone: T
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun StorageHero(v: Volume, style: StorageCardStyle, breakdown: StorageBreakdown?, onClick: () -> Unit) {
+private fun StorageHero(volume: Volume?, style: StorageCardStyle, breakdown: StorageBreakdown?, loading: Boolean, onClick: () -> Unit) {
+    // No volume yet: lay out the card with stand-in numbers (hidden), so it's exactly as tall as the real one.
+    val v = volume ?: Volume("loading", "Internal storage", "/", true, false, 1, 1)
     val (num, unit) = Format.sizeParts(v.usedBytes)
     val scheme = MaterialTheme.colorScheme
+    val numbers = if (volume == null) 0f else 1f
     Surface(
         onClick = onClick,
+        enabled = volume != null,
         color = scheme.primaryContainer,
         contentColor = scheme.onPrimaryContainer,
         shape = MaterialTheme.shapes.extraLarge,
@@ -509,12 +525,15 @@ private fun StorageHero(v: Volume, style: StorageCardStyle, breakdown: StorageBr
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(v.label, style = MaterialTheme.typography.titleMedium)
-                    Text("${(v.usedFraction * 100).toInt()}% used", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (volume == null) "Loading…" else "${(v.usedFraction * 100).toInt()}% used",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)
             }
             Spacer(Modifier.height(20.dp))
-            Row(verticalAlignment = Alignment.Bottom) {
+            Row(Modifier.alpha(numbers), verticalAlignment = Alignment.Bottom) {
                 Text(num, style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.SemiBold)
                 Text(" $unit used", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 8.dp))
                 Spacer(Modifier.weight(1f))
@@ -528,6 +547,9 @@ private fun StorageHero(v: Volume, style: StorageCardStyle, breakdown: StorageBr
             val palette = rememberChartPalette()
             // A breakdown of another volume (or none yet) leaves the chart at plain used and free.
             val typed = breakdown?.takeIf { it.volumePath == v.path }
+            val chartAlpha by animateFloatAsState(if (loading) 0.25f else 1f, label = "chart")
+            Box {
+            Column(Modifier.alpha(chartAlpha)) {
             when (style) {
                 StorageCardStyle.Wavy, StorageCardStyle.Bar -> {
                     if (style == StorageCardStyle.Wavy) LinearWavyProgressIndicator(
@@ -544,14 +566,14 @@ private fun StorageHero(v: Volume, style: StorageCardStyle, breakdown: StorageBr
                         drawStopIndicator = {},
                     )
                     Spacer(Modifier.height(10.dp))
-                    Text("${Format.size(v.freeBytes)} free", style = MaterialTheme.typography.labelLarge)
+                    Text("${Format.size(v.freeBytes)} free", style = MaterialTheme.typography.labelLarge, modifier = Modifier.alpha(numbers))
                 }
                 StorageCardStyle.Pie -> {
                     val slices = storageSlices(v, typed, palette)
                     Row(Modifier.fillMaxWidth().height(132.dp), verticalAlignment = Alignment.CenterVertically) {
                         StoragePie(slices, v.totalBytes, scheme.primaryContainer, 132.dp, typed = typed != null)
                         Spacer(Modifier.width(20.dp))
-                        StorageLegendColumn(slices, Modifier.weight(1f))
+                        StorageLegendColumn(slices, Modifier.weight(1f).alpha(numbers))
                     }
                 }
                 StorageCardStyle.Stacked -> {
@@ -559,14 +581,17 @@ private fun StorageHero(v: Volume, style: StorageCardStyle, breakdown: StorageBr
                     StorageStackedBar(slices, v.totalBytes, 16.dp)
                     Spacer(Modifier.height(12.dp))
                     // Room for the full legend from the start, so the card doesn't grow when types arrive.
-                    StorageLegendFlow(slices, Modifier.heightIn(min = 64.dp))
+                    StorageLegendFlow(slices, Modifier.heightIn(min = 64.dp).alpha(numbers))
                 }
                 StorageCardStyle.Grid -> {
                     val slices = storageSlices(v, typed, palette, foldBelow = 0.005f)
                     StorageWaffle(slices, v.totalBytes)
                     Spacer(Modifier.height(12.dp))
-                    StorageLegendFlow(slices, Modifier.heightIn(min = 42.dp))
+                    StorageLegendFlow(slices, Modifier.heightIn(min = 42.dp).alpha(numbers))
                 }
+            }
+            }
+            if (loading) LoadingIndicator(Modifier.align(Alignment.Center))
             }
         }
     }

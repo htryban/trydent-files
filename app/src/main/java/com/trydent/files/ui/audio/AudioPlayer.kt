@@ -1,5 +1,7 @@
 package com.trydent.files.ui.audio
 
+import com.trydent.files.ui.components.Tip
+import com.trydent.files.ui.components.TipIconButton
 import android.Manifest
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -232,14 +234,14 @@ private fun AudioPlayerScreen(a: AudioController, closing: Boolean, onShowInFold
 @Composable
 private fun TopBar(onCollapse: () -> Unit, onQueue: () -> Unit, onFolder: (() -> Unit)?, onShare: (() -> Unit)?) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onCollapse) { Icon(Icons.Rounded.KeyboardArrowDown, "Minimize player") }
+        TipIconButton(Icons.Rounded.KeyboardArrowDown, "Minimize player", onClick = onCollapse)
         Text(
             "Now playing", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        IconButton(onClick = onQueue) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Queue") }
-        IconButton(onClick = { onFolder?.invoke() }, enabled = onFolder != null) { Icon(Icons.Rounded.FolderOpen, "Show in folder") }
-        IconButton(onClick = { onShare?.invoke() }, enabled = onShare != null) { Icon(Icons.Rounded.Share, "Share") }
+        TipIconButton(Icons.AutoMirrored.Rounded.QueueMusic, "Queue", onClick = onQueue)
+        TipIconButton(Icons.Rounded.FolderOpen, "Show in folder", onClick = { onFolder?.invoke() }, enabled = onFolder != null)
+        TipIconButton(Icons.Rounded.Share, "Share", onClick = { onShare?.invoke() }, enabled = onShare != null)
     }
 }
 
@@ -300,33 +302,40 @@ private fun SeekBar(a: AudioController) {
 private fun Controls(a: AudioController) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = a::previous, Modifier.size(52.dp)) { Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(32.dp)) }
-            IconButton(onClick = a::skipBack, Modifier.size(52.dp)) { Icon(Icons.Rounded.Replay10, "Back 10 seconds", Modifier.size(32.dp)) }
-            FilledIconButton(onClick = a::togglePlay, Modifier.size(76.dp)) {
-                if (a.buffering) LoadingIndicator(Modifier.size(40.dp), color = MaterialTheme.colorScheme.onPrimary)
-                else Icon(
-                    if (a.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    if (a.playing) "Pause" else "Play", Modifier.size(40.dp),
-                )
+            Tip("Previous") { IconButton(onClick = a::previous, Modifier.size(52.dp)) { Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(32.dp)) } }
+            Tip("Back 10 seconds") { IconButton(onClick = a::skipBack, Modifier.size(52.dp)) { Icon(Icons.Rounded.Replay10, "Back 10 seconds", Modifier.size(32.dp)) } }
+            Tip(if (a.playing) "Pause" else "Play") {
+                FilledIconButton(onClick = a::togglePlay, Modifier.size(76.dp)) {
+                    if (a.buffering) LoadingIndicator(Modifier.size(40.dp), color = MaterialTheme.colorScheme.onPrimary)
+                    else Icon(
+                        if (a.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        if (a.playing) "Pause" else "Play", Modifier.size(40.dp),
+                    )
+                }
             }
-            IconButton(onClick = a::skipForward, Modifier.size(52.dp)) { Icon(Icons.Rounded.Forward10, "Forward 10 seconds", Modifier.size(32.dp)) }
-            IconButton(onClick = a::next, Modifier.size(52.dp)) { Icon(Icons.Rounded.SkipNext, "Next", Modifier.size(32.dp)) }
+            Tip("Forward 10 seconds") { IconButton(onClick = a::skipForward, Modifier.size(52.dp)) { Icon(Icons.Rounded.Forward10, "Forward 10 seconds", Modifier.size(32.dp)) } }
+            Tip("Next") { IconButton(onClick = a::next, Modifier.size(52.dp)) { Icon(Icons.Rounded.SkipNext, "Next", Modifier.size(32.dp)) } }
         }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            FilledTonalIconToggleButton(checked = a.shuffle, onCheckedChange = { a.toggleShuffle() }) {
-                Icon(Icons.Rounded.Shuffle, if (a.shuffle) "Shuffle on" else "Shuffle off")
+            Tip(if (a.shuffle) "Shuffle on" else "Shuffle off") {
+                FilledTonalIconToggleButton(checked = a.shuffle, onCheckedChange = { a.toggleShuffle() }) {
+                    Icon(Icons.Rounded.Shuffle, if (a.shuffle) "Shuffle on" else "Shuffle off")
+                }
             }
             SpeedButton(a)
-            FilledTonalIconToggleButton(checked = a.repeatMode != Player.REPEAT_MODE_OFF, onCheckedChange = { a.cycleRepeat() }) {
-                Icon(
-                    if (a.repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                    when (a.repeatMode) {
-                        Player.REPEAT_MODE_ONE -> "Repeat one"
-                        Player.REPEAT_MODE_ALL -> "Repeat all"
-                        else -> "Repeat off"
-                    },
-                )
+            val repeatLabel = when (a.repeatMode) {
+                Player.REPEAT_MODE_ONE -> "Repeat one"
+                Player.REPEAT_MODE_ALL -> "Repeat all"
+                else -> "Repeat off"
+            }
+            Tip(repeatLabel) {
+                FilledTonalIconToggleButton(checked = a.repeatMode != Player.REPEAT_MODE_OFF, onCheckedChange = { a.cycleRepeat() }) {
+                    Icon(
+                        if (a.repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        repeatLabel,
+                    )
+                }
             }
         }
     }

@@ -44,6 +44,9 @@ class StorageOverview(
     private val _state = MutableStateFlow<StorageBreakdown?>(null)
     /** The latest breakdown, or null until the first one is read (or without All files access). */
     val state: StateFlow<StorageBreakdown?> = _state.asStateFlow()
+    private val _loading = MutableStateFlow(true)
+    /** True until the first read has finished (or can't happen without All files access): Home shows a spinner. */
+    val loading: StateFlow<Boolean> = _loading.asStateFlow()
 
     @Volatile private var used = false
     private val lock = Mutex()
@@ -66,6 +69,7 @@ class StorageOverview(
                 val result = withContext(Dispatchers.IO) { runCatching { read(storage.primaryPath) }.getOrNull() }
                 if (result != null) _state.value = result
             } finally {
+                _loading.value = false
                 lock.unlock()
             }
         }

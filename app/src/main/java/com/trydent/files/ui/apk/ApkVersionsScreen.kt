@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.trydent.files.LocalAppContainer
+import com.trydent.files.ui.components.TipIconButton
 import com.trydent.files.core.apk.ApkInfo
 import com.trydent.files.core.apk.ApkPackage
 import com.trydent.files.core.apk.ApkRelation
@@ -118,8 +119,8 @@ fun ApkVersionsScreen(location: FsLocation) {
             Column {
                 LargeTopAppBar(
                     title = { Text("APK versions") },
-                    navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
-                    actions = { IconButton(onClick = { c.apks.refresh(force = true) }) { Icon(Icons.Rounded.Refresh, "Scan again") } },
+                    navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
+                    actions = { TipIconButton(Icons.Rounded.Refresh, "Scan again", onClick = { c.apks.refresh(force = true) }) },
                     scrollBehavior = scroll,
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surface,

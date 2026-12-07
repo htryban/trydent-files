@@ -2,6 +2,7 @@ package com.trydent.files.ui.category
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
@@ -87,6 +88,7 @@ val Category.icon: ImageVector
         Category.Apps -> Icons.Rounded.Android
         Category.Screenshots -> Icons.Rounded.Screenshot
         Category.Camera -> Icons.Rounded.PhotoCamera
+        Category.Logs -> Icons.AutoMirrored.Rounded.ReceiptLong
     }
 
 val Category.accent: Accent
@@ -99,6 +101,7 @@ val Category.accent: Accent
         Category.Apps -> Accent.Teal
         Category.Screenshots -> Accent.Pink
         Category.Camera -> Accent.Amber
+        Category.Logs -> Accent.Slate
     }
 
 val CategoryRef.icon: ImageVector

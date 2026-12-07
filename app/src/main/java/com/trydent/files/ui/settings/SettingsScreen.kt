@@ -4,9 +4,11 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.Icon
 import com.trydent.files.core.cloud.drive.DriveFileSystem
 import com.trydent.files.core.settings.BackupSummary
@@ -91,6 +93,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.rounded.PieChart
+import com.trydent.files.core.settings.CategoryViewStyle
 import com.trydent.files.core.settings.StorageCardStyle
 import com.trydent.files.ui.components.AppBottomSheet
 import com.trydent.files.ui.home.StorageCardThumb
@@ -140,6 +143,7 @@ fun SettingsScreen() {
     val driveAccounts by c.drive.accounts.collectAsStateWithLifecycle()
     var resetCategoriesDialog by remember { mutableStateOf(false) }
     var storageStyleSheet by remember { mutableStateOf(false) }
+    var categoryViewSheet by remember { mutableStateOf(false) }
     val folderOrders by c.folderSort.orders.collectAsStateWithLifecycle()
     val indexStatus by c.index.status.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -148,7 +152,7 @@ fun SettingsScreen() {
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) scope.launch {
             runCatching { c.backup.export(uri) }
-                .onSuccess { c.ops.message("Settings exported") }
+                .onSuccess { c.ops.done("Exported") }
                 .onFailure { c.ops.message("Couldn't export: ${it.message}") }
         }
     }
@@ -235,6 +239,12 @@ fun SettingsScreen() {
                         onClick = { c.settings.setPureBlack(!s.pureBlack) },
                         trailing = { Switch(checked = s.pureBlack, onCheckedChange = c.settings::setPureBlack) },
                     )
+                    GroupRow(
+                        "Navigation haptics", Icons.Rounded.Vibration, Accent.Orange.tone(),
+                        subtitle = "A light tap under your finger when you switch tabs",
+                        onClick = { c.settings.setNavHaptics(!s.navHaptics) },
+                        trailing = { Switch(checked = s.navHaptics, onCheckedChange = c.settings::setNavHaptics) },
+                    )
                 }
             }
 
@@ -246,13 +256,18 @@ fun SettingsScreen() {
                         subtitle = "${s.storageCardStyle.label}: ${s.storageCardStyle.description}",
                         onClick = { storageStyleSheet = true },
                     )
+                    GroupRow(
+                        "Category view", Icons.Rounded.AccountTree, Accent.Blue.tone(),
+                        subtitle = "${s.categoryView.label}: ${s.categoryView.description}",
+                        onClick = { categoryViewSheet = true },
+                    )
                     val changed = s.categoryOrder != null && s.categoryOrder != CategoryLayout.defaultKeys
                     GroupRow(
                         "Reset categories", Icons.Rounded.Category, Accent.Purple.tone(),
                         subtitle = when {
-                            !changed -> "The standard 8. Long-press a category on Home to change them"
-                            s.categories.isEmpty() -> "Hidden on Home. Tap to bring back the standard 8"
-                            else -> "Changed (${s.categories.size} on Home). Tap for the standard 8 in their usual order"
+                            !changed -> "The standard ${CategoryLayout.defaults.size}. Long-press a category on Home to change them"
+                            s.categories.isEmpty() -> "Hidden on Home. Tap to bring back the standard ${CategoryLayout.defaults.size}"
+                            else -> "Changed (${s.categories.size} on Home). Tap for the standard ${CategoryLayout.defaults.size} in their usual order"
                         },
                         onClick = { if (changed) resetCategoriesDialog = true else c.ops.message("Categories are already the standard ones") },
                     )
@@ -512,7 +527,7 @@ fun SettingsScreen() {
                     importing = null
                     scope.launch {
                         runCatching { c.backup.import(doc) }
-                            .onSuccess { c.ops.message("Settings imported") }
+                            .onSuccess { c.ops.done("Imported") }
                             .onFailure { c.ops.message("Couldn't import: ${it.message}") }
                     }
                 }) { Text("Import") }
@@ -547,6 +562,32 @@ fun SettingsScreen() {
         }
         Spacer(Modifier.height(24.dp))
     }
+    if (categoryViewSheet) AppBottomSheet(onDismissRequest = { categoryViewSheet = false }) {
+        Text(
+            "Category view",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+        )
+        CategoryViewStyle.entries.forEach { style ->
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable { c.settings.setCategoryView(style); categoryViewSheet = false }
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(style.label, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        style.description, style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(16.dp))
+                RadioButton(selected = style == s.categoryView, onClick = null)
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
     if (resetCategoriesDialog) AlertDialog(
         onDismissRequest = { resetCategoriesDialog = false },
         title = { Text("Reset categories?") },
@@ -561,7 +602,7 @@ fun SettingsScreen() {
             TextButton(onClick = {
                 resetCategoriesDialog = false
                 c.settings.resetCategories()
-                c.ops.message("Categories reset")
+                c.ops.done("Reset")
             }) { Text("Reset") }
         },
         dismissButton = { TextButton(onClick = { resetCategoriesDialog = false }) { Text("Cancel") } },

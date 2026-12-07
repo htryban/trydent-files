@@ -461,7 +461,7 @@ fun FileActionsHost(state: FileActionsState, onChanged: () -> Unit, shownFolder:
             scope.launch {
                 try {
                     c.fileSystems[item.location].chmod(item.path, mode)
-                    c.ops.message("Permissions set to ${Posix.octal(mode)}")
+                    c.ops.done("Permissions set")
                     onChanged()
                 } catch (e: Exception) {
                     c.ops.message(e.message ?: "Couldn't change permissions")

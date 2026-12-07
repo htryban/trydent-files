@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import com.trydent.files.LocalAppContainer
+import com.trydent.files.ui.components.TipIconButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.MoreVert
@@ -95,8 +96,9 @@ fun NetworkScreen() {
     val onLan by c.network.discovery.onLan.collectAsStateWithLifecycle()
     var editor by remember { mutableStateOf<Editor?>(null) }
     var removing by remember { mutableStateOf<NetConnection?>(null) }
-    // Servers that still have a service to add (the ones already saved are left out).
-    val found = remember(servers, saved) { servers.mapNotNull { sv -> openServices(sv, saved)?.let { sv.copy(services = it) } } }
+    // Machines not saved yet. One that's saved (any service of it) shows under Saved only; another
+    // service of it can still be added by address.
+    val found = remember(servers, saved) { servers.filter { sv -> saved.none { it.isOn(sv) } } }
     LifecycleResumeEffect(Unit) {
         c.network.discovery.start()
         onPauseOrDispose { c.network.discovery.stop() }
@@ -109,9 +111,7 @@ fun NetworkScreen() {
             LargeTopAppBar(
                 title = { Text("Network & cloud") },
                 actions = {
-                    IconButton(onClick = { nav.search(SearchOrigin(scope = SearchScope.Everywhere)) }) {
-                        Icon(Icons.Rounded.Search, "Search everywhere")
-                    }
+                    TipIconButton(Icons.Rounded.Search, "Search everywhere", onClick = { nav.search(SearchOrigin(scope = SearchScope.Everywhere)) })
                 },
                 scrollBehavior = scroll,
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -125,7 +125,7 @@ fun NetworkScreen() {
             modifier = Modifier.fillMaxSize().widthIn(max = 960.dp),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding(), bottom = 96.dp),
         ) {
-            if (accounts.isEmpty()) item {
+            if (accounts.isEmpty() && saved.isEmpty()) item {
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     shape = MaterialTheme.shapes.extraLarge,
@@ -144,20 +144,39 @@ fun NetworkScreen() {
                     }
                 }
             }
+            // What's connected, cloud and network together; everything below only adds.
+            if (accounts.isNotEmpty() || saved.isNotEmpty()) {
+                item { SectionHeader("Saved") }
+                item {
+                    GroupCard {
+                        accounts.forEach { a ->
+                            val used = storage[a.email]?.let { st ->
+                                st.limit?.let { "${Format.size(st.used)} of ${Format.size(it)} used" } ?: "${Format.size(st.used)} used"
+                            }
+                            GroupRow(
+                                "Google Drive", Icons.Rounded.Cloud, Accent.Blue.tone(),
+                                subtitle = listOfNotNull(a.email, used, a.microgType?.let { "via microG" }).joinToString(" · "),
+                                onClick = { nav.browse(c.drive.home(a.email)) },
+                                trailing = { AccountMenu(onSignOut = { signOut = a }) },
+                            )
+                        }
+                        saved.forEach { conn ->
+                            GroupRow(
+                                conn.name,
+                                if (conn.type == NetType.Smb) Icons.Rounded.Lan else Icons.Rounded.Terminal,
+                                if (conn.type == NetType.Smb) Accent.Teal.tone() else Accent.Purple.tone(),
+                                subtitle = listOfNotNull(conn.type.label, conn.host + if (conn.port != conn.type.defaultPort) ":${conn.port}" else "", conn.share)
+                                    .joinToString(" · "),
+                                onClick = { nav.browse(c.network.home(conn)) },
+                                trailing = { ConnectionMenu(onEdit = { editor = Editor(conn, null) }, onRemove = { removing = conn }) },
+                            )
+                        }
+                    }
+                }
+            }
             item { SectionHeader("Cloud") }
             item {
                 GroupCard {
-                    accounts.forEach { a ->
-                        val used = storage[a.email]?.let { st ->
-                            st.limit?.let { "${Format.size(st.used)} of ${Format.size(it)} used" } ?: "${Format.size(st.used)} used"
-                        }
-                        GroupRow(
-                            "Google Drive", Icons.Rounded.Cloud, Accent.Blue.tone(),
-                            subtitle = listOfNotNull(a.email, used, a.microgType?.let { "via microG" }).joinToString(" · "),
-                            onClick = { nav.browse(c.drive.home(a.email)) },
-                            trailing = { AccountMenu(onSignOut = { signOut = a }) },
-                        )
-                    }
                     if (accounts.isEmpty()) {
                         GroupRow("Google Drive", Icons.Rounded.Cloud, Accent.Blue.tone(), subtitle = "Sign in with your Google account",
                             onClick = { signIn(null) }, trailing = { Pill("Sign in", Accent.Blue.tone()) })
@@ -174,7 +193,7 @@ fun NetworkScreen() {
             item {
                 SectionHeader("On this network", action = {
                     if (scanning) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    IconButton(onClick = { c.network.discovery.refresh() }) { Icon(Icons.Rounded.Refresh, "Look again") }
+                    TipIconButton(Icons.Rounded.Refresh, "Look again", onClick = { c.network.discovery.refresh() })
                 })
             }
             item {
@@ -183,7 +202,8 @@ fun NetworkScreen() {
                         Text(
                             when {
                                 !onLan -> "Connect to Wi-Fi to find servers on your network."
-                                scanning -> "Looking for servers…"
+                                scanning && servers.isEmpty() -> "Looking for servers…"
+                                servers.isNotEmpty() -> "Nothing new: what's on this network is saved above."
                                 else -> "No servers found. Add one by its address below."
                             },
                             style = MaterialTheme.typography.bodyMedium,
@@ -208,24 +228,6 @@ fun NetworkScreen() {
                                         }
                                     }
                                 },
-                            )
-                        }
-                    }
-                }
-            }
-            if (saved.isNotEmpty()) {
-                item { SectionHeader("Saved") }
-                item {
-                    GroupCard {
-                        saved.forEach { conn ->
-                            GroupRow(
-                                conn.name,
-                                if (conn.type == NetType.Smb) Icons.Rounded.Lan else Icons.Rounded.Terminal,
-                                if (conn.type == NetType.Smb) Accent.Teal.tone() else Accent.Purple.tone(),
-                                subtitle = listOfNotNull(conn.type.label, conn.host + if (conn.port != conn.type.defaultPort) ":${conn.port}" else "", conn.share)
-                                    .joinToString(" · "),
-                                onClick = { nav.browse(c.network.home(conn)) },
-                                trailing = { ConnectionMenu(onEdit = { editor = Editor(conn, null) }, onRemove = { removing = conn }) },
                             )
                         }
                     }
@@ -261,7 +263,7 @@ fun NetworkScreen() {
                 TextButton(onClick = {
                     removing = null
                     nav.closeAll(conn.fsId)
-                    scope.launch { c.network.remove(conn.id); c.ops.message("Removed ${conn.name}") }
+                    scope.launch { c.network.remove(conn.id); c.ops.done("Removed") }
                 }) { Text("Remove") }
             },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
@@ -279,7 +281,7 @@ fun NetworkScreen() {
                 TextButton(onClick = {
                     signOut = null
                     nav.closeAll(DriveFileSystem.idFor(a.email))
-                    scope.launch { c.drive.remove(a.email); c.ops.message("Signed out of ${a.email}") }
+                    scope.launch { c.drive.remove(a.email); c.ops.done("Signed out") }
                 }) { Text("Sign out") }
             },
             dismissButton = { TextButton(onClick = { signOut = null }) { Text("Cancel") } },
@@ -291,7 +293,7 @@ fun NetworkScreen() {
 private fun AccountMenu(onSignOut: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { open = true }) { Icon(Icons.Rounded.MoreVert, "Account options") }
+        TipIconButton(Icons.Rounded.MoreVert, "Account options", onClick = { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(
                 text = { Text("Sign out") },
@@ -304,19 +306,15 @@ private fun AccountMenu(onSignOut: () -> Unit) {
 
 private class Editor(val connection: NetConnection?, val prefill: ConnectionPrefill?)
 
-/** The services of [sv] that no saved connection to the same machine covers yet; null if none is left. */
-private fun openServices(sv: DiscoveredServer, saved: List<NetConnection>): Map<NetType, Int>? {
-    val left = sv.services.filterKeys { type ->
-        saved.none { it.type == type && (it.host == sv.ip || it.host.equals(sv.name, true) || it.host.substringBefore('.').equals(sv.name, true)) }
-    }
-    return left.takeIf { it.isNotEmpty() }
-}
+/** This connection is to the machine [sv] (by address or by name, with or without its domain). */
+private fun NetConnection.isOn(sv: DiscoveredServer) =
+    host == sv.ip || host.equals(sv.name, true) || host.substringBefore('.').equals(sv.name, true)
 
 @Composable
 private fun ConnectionMenu(onEdit: () -> Unit, onRemove: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { open = true }) { Icon(Icons.Rounded.MoreVert, "Connection options") }
+        TipIconButton(Icons.Rounded.MoreVert, "Connection options", onClick = { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(
                 text = { Text("Edit") },

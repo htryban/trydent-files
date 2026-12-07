@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.trydent.files.LocalAppContainer
+import com.trydent.files.ui.components.TipIconButton
 import com.trydent.files.core.apk.ApkInfo
 import com.trydent.files.core.apk.ApkPackage
 import com.trydent.files.core.util.Format
@@ -108,12 +109,10 @@ fun ApkCleanupScreen() {
             Column {
                 LargeTopAppBar(
                     title = { Text("APK cleanup") },
-                    navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+                    navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
                     actions = {
-                        IconButton(onClick = ::deleteOlder, enabled = state.reclaimable.isNotEmpty()) {
-                            Icon(Icons.Rounded.DeleteSweep, "Select all older versions")
-                        }
-                        IconButton(onClick = { c.apks.refresh(force = true) }) { Icon(Icons.Rounded.Refresh, "Scan again") }
+                        TipIconButton(Icons.Rounded.DeleteSweep, "Select all older versions", onClick = ::deleteOlder, enabled = state.reclaimable.isNotEmpty())
+                        TipIconButton(Icons.Rounded.Refresh, "Scan again", onClick = { c.apks.refresh(force = true) })
                     },
                     scrollBehavior = scroll,
                     colors = TopAppBarDefaults.topAppBarColors(

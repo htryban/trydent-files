@@ -56,7 +56,7 @@ fun rememberDriveSignIn(onSignedIn: (DriveAccount) -> Unit = {}): (email: String
     suspend fun finish(block: suspend () -> DriveAccount) {
         try {
             val account = block()
-            c.ops.message("Connected Google Drive for ${account.email}")
+            c.ops.done("Connected")
             done(account)
         } catch (e: PlayServicesBlind) {
             c.drive.playServicesBlind.value = true

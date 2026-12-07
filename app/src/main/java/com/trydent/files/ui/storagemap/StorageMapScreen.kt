@@ -78,6 +78,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.trydent.files.LocalAppContainer
+import com.trydent.files.ui.components.Tip
+import com.trydent.files.ui.components.TipIconButton
 import com.trydent.files.core.root.RootState
 import com.trydent.files.core.storage.SNode
 import com.trydent.files.core.storage.ScanResult
@@ -197,15 +199,15 @@ fun StorageMapScreen() {
         topBar = {
             TopAppBar(
                 title = { Text("Storage map") },
-                navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+                navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
                 actions = {
-                    if (result != null) IconButton(onClick = { mapMode = !mapMode }) {
-                        if (mapMode) Icon(Icons.AutoMirrored.Rounded.ViewList, "Show as list")
-                        else Icon(Icons.Rounded.Dashboard, "Show as map")
+                    if (result != null) Tip(if (mapMode) "Show as list" else "Show as map") {
+                        IconButton(onClick = { mapMode = !mapMode }) {
+                            if (mapMode) Icon(Icons.AutoMirrored.Rounded.ViewList, "Show as list")
+                            else Icon(Icons.Rounded.Dashboard, "Show as map")
+                        }
                     }
-                    IconButton(onClick = { volume?.let { holder.start(it, useRoot) } }, enabled = volume != null) {
-                        Icon(Icons.Rounded.Refresh, "Scan again")
-                    }
+                    TipIconButton(Icons.Rounded.Refresh, "Scan again", onClick = { volume?.let { holder.start(it, useRoot) } }, enabled = volume != null)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
             )
@@ -501,7 +503,7 @@ private fun ListArea(
                     Spacer(Modifier.height(4.dp))
                     Box(Modifier.fillMaxWidth(frac.coerceIn(0.01f, 1f))) { TypeBar(n, colors, 6.dp) }
                 }
-                if (n.isFolder) IconButton(onClick = { onDrill(n) }) { Icon(Icons.Rounded.ChevronRight, "Open ${n.name}") }
+                if (n.isFolder) TipIconButton(Icons.Rounded.ChevronRight, "Open ${n.name}", onClick = { onDrill(n) })
                 else Spacer(Modifier.width(16.dp))
             }
         }
@@ -562,7 +564,7 @@ private fun SelectionPanel(
                 Box(Modifier.size(14.dp).clip(CircleShape).background(colors[node.dominant.colorIndex].fill))
                 Spacer(Modifier.width(10.dp))
                 Text(node.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "Close") }
+                TipIconButton(Icons.Rounded.Close, "Close", onClick = onClose)
             }
             Column(Modifier.padding(end = 8.dp)) {
                 Text(

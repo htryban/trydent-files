@@ -36,7 +36,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -175,8 +174,8 @@ fun FolderPickerDialog(
             topBar = {
                 TopAppBar(
                     navigationIcon = {
-                        if (up != null) IconButton(onClick = up) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Up") }
-                        else IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Cancel") }
+                        if (up != null) TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Up", onClick = up)
+                        else TipIconButton(Icons.Rounded.Close, "Cancel", onClick = onDismiss)
                     },
                     title = {
                         Column {

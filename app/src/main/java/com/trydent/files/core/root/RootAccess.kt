@@ -76,7 +76,7 @@ class RootAccess(
         _busy.value = true
         try {
             if (requestRoot() is RootState.Granted) {
-                ops.message("Root access granted")
+                ops.done("Root granted")
                 return@launch
             }
             val m = refreshManager()
@@ -103,7 +103,7 @@ class RootAccess(
         val m = refreshManager()
         _dialog.value = null
         if (m == null) return@launch
-        ops.message("Linked ${m.label}")
+        ops.done("Linked")
         if (openAfter && root.state.value !is RootState.Granted && launch(m)) recheckOnResume = true
     }
 
@@ -111,7 +111,7 @@ class RootAccess(
         settings.setLinkedManager(null)
         refreshManager()
         _dialog.value = null
-        ops.message("Manager link removed")
+        ops.done("Link removed")
     }
 
     /** Call when the app comes back to the foreground. */
@@ -122,7 +122,7 @@ class RootAccess(
             if (root.state.value is RootState.Granted) return@launch
             if (requestRoot() is RootState.Granted) {
                 _dialog.value = null
-                ops.message("Root access granted")
+                ops.done("Root granted")
             }
         }
     }

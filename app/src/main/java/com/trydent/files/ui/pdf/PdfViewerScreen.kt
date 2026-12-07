@@ -1,5 +1,6 @@
 package com.trydent.files.ui.pdf
 
+import com.trydent.files.ui.components.TipIconButton
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -51,7 +52,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
@@ -145,7 +145,7 @@ fun PdfViewerScreen(location: FsLocation) {
     Scaffold(
         topBar = {
             TopAppBar(
-                navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+                navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
                 title = {
                     Column(Modifier.clickable(enabled = pages > 1) { goTo = true }) {
                         Text(location.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
@@ -159,14 +159,12 @@ fun PdfViewerScreen(location: FsLocation) {
                 },
                 actions = {
                     if (ready != null) {
-                        if (pdfSearchAvailable) IconButton(onClick = { findOpen = !findOpen; if (!findOpen) vm.clearSearch() }) {
-                            Icon(Icons.Rounded.Search, "Search")
-                        }
+                        if (pdfSearchAvailable) TipIconButton(Icons.Rounded.Search, "Search", onClick = { findOpen = !findOpen; if (!findOpen) vm.clearSearch() })
                         vm.item?.let { item ->
-                            IconButton(onClick = { scope.launch { shareItems(context, c, listOf(item)) } }) { Icon(Icons.Rounded.Share, "Share") }
+                            TipIconButton(Icons.Rounded.Share, "Share", onClick = { scope.launch { shareItems(context, c, listOf(item)) } })
                         }
                         Box {
-                            IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "More") }
+                            TipIconButton(Icons.Rounded.MoreVert, "More", onClick = { menu = true })
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 DropdownMenuItem(
                                     text = { Text("Night mode") },
@@ -185,7 +183,7 @@ fun PdfViewerScreen(location: FsLocation) {
                                             else {
                                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                                 cm.setPrimaryClip(ClipData.newPlainText(location.name, text))
-                                                c.ops.message("Copied the text of page ${vm.currentPage + 1}")
+                                                c.ops.done("Copied")
                                             }
                                         }
                                     },
@@ -436,9 +434,9 @@ private fun PdfFindBar(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
-            IconButton(onClick = onPrevious, enabled = count > 0) { Icon(Icons.Rounded.KeyboardArrowUp, "Previous match") }
-            IconButton(onClick = onNext, enabled = count > 0) { Icon(Icons.Rounded.KeyboardArrowDown, "Next match") }
-            IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "Close search") }
+            TipIconButton(Icons.Rounded.KeyboardArrowUp, "Previous match", onClick = onPrevious, enabled = count > 0)
+            TipIconButton(Icons.Rounded.KeyboardArrowDown, "Next match", onClick = onNext, enabled = count > 0)
+            TipIconButton(Icons.Rounded.Close, "Close search", onClick = onClose)
         }
     }
 }

@@ -1,5 +1,7 @@
 package com.trydent.files.ui.text
 
+import com.trydent.files.ui.components.Tip
+import com.trydent.files.ui.components.TipIconButton
 import android.media.MediaScannerConnection
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -43,6 +45,8 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VerticalAlignBottom
+import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -92,6 +96,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -101,6 +106,7 @@ import com.trydent.files.LocalAppContainer
 import com.trydent.files.core.text.Lang
 import com.trydent.files.core.text.Languages
 import com.trydent.files.core.text.TextFiles
+import com.trydent.files.core.text.textLoadLog
 import com.trydent.files.core.util.Format
 import com.trydent.files.core.vfs.FileItem
 import com.trydent.files.core.vfs.FsLocation
@@ -112,13 +118,52 @@ import com.trydent.files.ui.components.aboveKeyboard
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
+import androidx.compose.runtime.snapshotFlow
 import java.io.File
 import kotlin.math.roundToInt
 
 /** Longer lines always wrap: laid out in one row they'd be wider than a layout can measure. */
 private const val LONGEST_UNWRAPPED = 4000
+
+/** Read-only, a text longer than this is shown line by line: laying it out in one piece would stall the app. */
+private const val LAZY_CHARS = 64 * 1024
+private const val LAZY_LINES = 2_000
+
+/** Too big to show in one piece (see [LAZY_CHARS]), even though it may be small enough to edit. */
+private fun isBig(text: String): Boolean {
+    if (text.length > LAZY_CHARS) return true
+    var n = 0
+    var i = text.indexOf('\n')
+    while (i >= 0) { if (++n > LAZY_LINES) return true; i = text.indexOf('\n', i + 1) }
+    return false
+}
+
+/** A final line break ends the last line; it doesn't start an empty one. One pass over the text, for the background. */
+private fun buildLines(text: String): TextEditorViewModel.Content.Lines {
+    val body = if (text.endsWith('\n')) text.dropLast(1) else text
+    var n = 1
+    var i = body.indexOf('\n')
+    while (i >= 0) { n++; i = body.indexOf('\n', i + 1) }
+    val starts = IntArray(n)
+    var longest = 0
+    var k = 1
+    var start = 0
+    i = body.indexOf('\n')
+    while (i >= 0) {
+        longest = maxOf(longest, i - start)
+        start = i + 1
+        starts[k++] = start
+        i = body.indexOf('\n', start)
+    }
+    longest = maxOf(longest, body.length - start)
+    return TextEditorViewModel.Content.Lines(body, starts, longest)
+}
 
 private fun longestLine(text: CharSequence): Int {
     var longest = 0
@@ -133,9 +178,9 @@ class TextEditorViewModel(private val c: AppContainer, val location: FsLocation)
         data class Failed(val message: String) : Content
         data object Binary : Content
         data class TooLarge(val size: Long) : Content
-        /** In a text field: viewing, and editing once asked. */
+        /** In a text field: editing, and viewing unless [TextEditorViewModel.lazy]. */
         data object Field : Content
-        /** Too large to edit: line by line, read-only. */
+        /** Too large to edit: line by line, read-only. Also what a big file shows while the rest of it loads. */
         class Lines(val text: String, val starts: IntArray, val longest: Int) : Content
     }
 
@@ -165,15 +210,40 @@ class TextEditorViewModel(private val c: AppContainer, val location: FsLocation)
         private set
     /** A line too long to lay out unwrapped (minified code): wrapping can't be turned off. */
     val mustWrap: Boolean get() = longest > LONGEST_UNWRAPPED
+    /** The text is [isBig]: the field only edits it, reading is by [lines]. */
+    var lazy by mutableStateOf(false)
+        private set
+    /**
+     * Bigger than [TextFiles.fieldEditLimit]: never put into [field]; read by [lines] and edited through
+     * a window of lines ([big]). [savedText] is the only copy of the whole text then.
+     */
+    var windowed by mutableStateOf(false)
+        private set
+    /** The document while a [windowed] file is being edited. */
+    var big by mutableStateOf<BigDoc?>(null)
+        private set
+    /** Where the cursor was when a [windowed] edit ended: the list goes there. */
+    var leftAtLine by mutableStateOf<Int?>(null)
+    /** [savedText] as lines, for reading it while [lazy]; made in the background, so it may lag a save. */
+    var lines by mutableStateOf<Content.Lines?>(null)
+        private set
+    /** The start of a big file is showing; the rest is still being read. */
+    var loadingMore by mutableStateOf(false)
+        private set
     var editing by mutableStateOf(false)
     var saving by mutableStateOf(false)
         private set
     /** The file changed since it was read; saving waits for the user to say so. */
     var conflict by mutableStateOf(false)
     private var afterConflict: () -> Unit = {}
+    private var loadJob: Job? = null
 
-    val dirty by derivedStateOf { editing && !field.text.contentEquals(savedText) }
-    val canEdit: Boolean get() = content == Content.Field && writable && !forced
+    val dirty by derivedStateOf { editing && (big?.dirty ?: !field.text.contentEquals(savedText)) }
+    /** Nothing in the file (a [windowed] one never is). */
+    val docEmpty: Boolean get() = if (windowed) false else this.field.text.isEmpty()
+    /** The field being edited: the window of a big file, or the whole text. */
+    val activeField: TextFieldState get() = big?.field ?: this.field
+    val canEdit: Boolean get() = content == Content.Field && writable && !forced && !encoding.lossy
 
     private val fs get() = c.fileSystems[location]
 
@@ -181,7 +251,7 @@ class TextEditorViewModel(private val c: AppContainer, val location: FsLocation)
 
     /** Reads the file again if something else changed it (only while not editing). */
     fun refreshIfChanged() {
-        if (editing || forced || saving || (content != Content.Field && content !is Content.Lines)) return
+        if (editing || forced || saving || loadingMore || (content != Content.Field && content !is Content.Lines)) return
         viewModelScope.launch {
             val now = runCatching { fs.stat(location.path) }.getOrNull() ?: return@launch
             if (!editing && (now.lastModified != stamp.modified || now.size != stamp.size)) load(quiet = true)
@@ -190,61 +260,113 @@ class TextEditorViewModel(private val c: AppContainer, val location: FsLocation)
 
     /** [quiet]: keep showing the old text until the new one is in (no loading screen). */
     fun load(force: Boolean = false, quiet: Boolean = false) {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            val t0 = System.nanoTime()
             if (!quiet) content = Content.Loading
+            loadingMore = false
             content = try {
                 val fs = fs
                 val item = fs.stat(location.path)
                 this@TextEditorViewModel.item = item
                 size = item.size
-                when (val r = TextFiles.load(fs, item, force)) {
+                // A refresh of a long list on screen waits for the whole file: a short start would move the view.
+                val early = !(quiet && (content is Content.Lines || lazy))
+                val onHead: (suspend (TextFiles.Loaded.Text) -> Unit)? = if (early) ({ head -> showHead(head, force, t0) }) else null
+                val r = TextFiles.load(fs, item, force, onHead)
+                when (r) {
                     TextFiles.Loaded.Binary -> Content.Binary
                     is TextFiles.Loaded.TooLarge -> Content.TooLarge(r.size)
                     is TextFiles.Loaded.Text -> {
-                        forced = force
-                        encoding = r.encoding
-                        lang = if (force) null else Languages.detect(location.name, r.text)
-                        stamp = Stamp(r.modified, r.size)
-                        size = r.size
+                        applyMeta(r, force)
                         writable = withContext(Dispatchers.IO) { fs.localPath(location.path)?.let { File(it).canWrite() } ?: true }
-                        longest = longestLine(r.text)
-                        if (r.size <= TextFiles.EDIT_LIMIT && !force) {
+                        val t1 = System.nanoTime()
+                        val shown = if (!force) {
+                            val win = r.size > TextFiles.fieldEditLimit(Languages.isProse(lang))
+                            val big = win || isBig(r.text)
+                            val index = if (big) withContext(Dispatchers.Default) { buildLines(r.text) } else null
+                            textLoadLog { "lines ${(System.nanoTime() - t1) / 1_000_000} ms" }
+                            this@TextEditorViewModel.big = null
+                            windowed = win
+                            lazy = big
+                            lines = index
+                            longest = index?.longest ?: longestLine(r.text)
                             savedText = r.text
                             field.edit {
-                                replace(0, length, r.text)
+                                // A big file isn't laid out as one text: only its window is, while editing.
+                                replace(0, length, if (win) "" else r.text)
                                 placeCursorBeforeCharAt(0)
                             }
                             field.undoState.clearHistory()
                             Content.Field
                         } else {
-                            withContext(Dispatchers.Default) { lines(r.text) }
+                            val index = withContext(Dispatchers.Default) { buildLines(r.text) }
+                            textLoadLog { "lines ${(System.nanoTime() - t1) / 1_000_000} ms" }
+                            windowed = false
+                            lazy = false
+                            lines = null
+                            longest = index.longest
+                            index
                         }
+                        loadingMore = false
+                        textLoadLog { "full ready ${(System.nanoTime() - t0) / 1_000_000} ms" }
+                        shown
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                loadingMore = false
                 Content.Failed(e.message ?: "Couldn't read the file")
             }
         }
     }
 
-    private fun lines(text: String): Content.Lines {
-        // A final line break ends the last line; it doesn't start an empty one.
-        val body = if (text.endsWith('\n')) text.dropLast(1) else text
-        val starts = lineStarts(body)
-        var longest = 0
-        for (i in starts.indices) {
-            val end = if (i + 1 < starts.size) starts[i + 1] - 1 else body.length
-            longest = maxOf(longest, end - starts[i])
+    /** What a file's text says about itself: its encoding, language and version. */
+    private fun applyMeta(r: TextFiles.Loaded.Text, force: Boolean) {
+        forced = force
+        encoding = r.encoding
+        val t = System.nanoTime()
+        // Only the start decides (name, "#!" line).
+        lang = if (force) null else Languages.detect(location.name, r.text)
+        textLoadLog { "detect ${(System.nanoTime() - t) / 1_000_000} ms" }
+        stamp = Stamp(r.modified, r.size)
+        size = r.size
+    }
+
+    /** The first lines of a big file are in: show them now, the rest is still coming. */
+    private suspend fun showHead(head: TextFiles.Loaded.Text, force: Boolean, t0: Long) {
+        val index = withContext(Dispatchers.Default) { buildLines(head.text) }
+        withContext(Dispatchers.Main.immediate) {
+            applyMeta(head, force)
+            big = null
+            windowed = false
+            lazy = false
+            lines = null
+            longest = index.longest
+            loadingMore = true
+            content = index
         }
-        return Content.Lines(body, starts, longest)
+        textLoadLog { "first paint ready ${(System.nanoTime() - t0) / 1_000_000} ms" }
+    }
+
+    /** [lazy] and [lines] for [text], the file as it is now (after a save). */
+    private fun reindex(text: String) {
+        viewModelScope.launch {
+            val big = windowed || isBig(text)
+            val index = if (big) withContext(Dispatchers.Default) { buildLines(text) } else null
+            if (text !== savedText) return@launch // saved again meanwhile
+            lazy = big
+            lines = index
+            if (index != null) longest = index.longest
+        }
     }
 
     /** Writes the text back. Checks first that nothing else changed the file, unless [overwrite]. */
     fun save(overwrite: Boolean = false, then: () -> Unit = {}) {
         if (saving || !canEdit) return
-        val text = field.text.toString()
+        // A big file's window is written into the document first; that is a copy of the text, quick next to the write.
+        val text = big?.fullText() ?: field.text.toString()
         saving = true
         viewModelScope.launch {
             try {
@@ -255,17 +377,23 @@ class TextEditorViewModel(private val c: AppContainer, val location: FsLocation)
                     conflict = true
                     return@launch
                 }
-                val fits = TextFiles.fits(text, encoding)
+                // Off the main thread: for a big file this is a lot of text.
+                val fits = withContext(Dispatchers.Default) { TextFiles.fits(text, encoding) }
                 val enc = if (fits) encoding else encoding.copy(charset = Charsets.UTF_8, bom = false)
-                val after = TextFiles.save(fs, location.path, TextFiles.encode(text, enc))
+                val bytes = withContext(Dispatchers.Default) { TextFiles.encode(text, enc) }
+                val after = TextFiles.save(fs, location.path, bytes)
                 encoding = enc
                 savedText = text
+                big?.markSaved(text)
+                // Editing goes on in the window; the rows for reading again are rebuilt in the background.
+                if (windowed) lines = null
+                reindex(text)
                 stamp = Stamp(after.lastModified, after.size)
                 size = after.size
                 item = after
                 location.parent?.let(c.ops::notifyChanged)
                 fs.localPath(location.path)?.let { MediaScannerConnection.scanFile(c.context, arrayOf(it), null, null) }
-                c.ops.message(if (fits) "Saved" else "Saved as UTF-8: the file's old encoding can't hold some of the new characters")
+                if (fits) c.ops.done("Saved") else c.ops.message("Saved as UTF-8: the file's old encoding can't hold some of the new characters")
                 then()
             } catch (e: CancellationException) {
                 throw e
@@ -284,10 +412,33 @@ class TextEditorViewModel(private val c: AppContainer, val location: FsLocation)
 
     /** Back to the text as saved, out of editing. */
     fun discard() {
-        field.edit { replace(0, length, savedText) }
-        field.undoState.clearHistory()
+        if (windowed) {
+            leftAtLine = big?.let { it.lineAt(it.field.selection.start) }
+            big = null
+        } else {
+            field.edit { replace(0, length, savedText) }
+            field.undoState.clearHistory()
+        }
         editing = false
         refreshIfChanged()
+    }
+
+    /** Starts editing a [windowed] file with the window around [line] (0-based). */
+    fun beginWindowEdit(line: Int): BigDoc? {
+        val index = lines ?: return null
+        val b = BigDoc(savedText, index.starts, savedText)
+        b.open(line)
+        big = b
+        leftAtLine = null
+        editing = true
+        return b
+    }
+
+    /** Out of editing, with nothing unsaved. */
+    fun endEdit() {
+        leftAtLine = big?.let { it.lineAt(it.field.selection.start) }
+        big = null
+        editing = false
     }
 }
 
@@ -311,7 +462,7 @@ fun TextEditorScreen(location: FsLocation) {
     val content = vm.content
     val markdown = vm.lang === Languages.markdown
     var preview by rememberSaveable { mutableStateOf(true) }
-    val showPreview = markdown && preview && !vm.editing && content == TextEditorViewModel.Content.Field
+    val showPreview = markdown && preview && !vm.editing && content == TextEditorViewModel.Content.Field && !vm.windowed
     var findOpen by rememberSaveable { mutableStateOf(false) }
     val query = rememberTextFieldState()
     var current by remember { mutableIntStateOf(0) }
@@ -326,23 +477,76 @@ fun TextEditorScreen(location: FsLocation) {
 
     // Find: matches in the background, so a large file doesn't stall typing.
     val q = query.text.toString()
-    val haystack: CharSequence? = when (content) {
-        TextEditorViewModel.Content.Field -> vm.field.text
-        is TextEditorViewModel.Content.Lines -> content.text
+    // Reading a long text goes line by line (the field only edits it): the rows shown, if it's that.
+    val reading = content == TextEditorViewModel.Content.Field && vm.lazy && !vm.editing
+    val rows: TextEditorViewModel.Content.Lines? = when {
+        content is TextEditorViewModel.Content.Lines -> content
+        reading -> vm.lines
+        else -> null
+    }
+    // A big file being edited: its matches come in three parts (before the window, in it, after it).
+    val big = vm.big
+    val editingBig = vm.editing && big != null
+    val haystack: CharSequence? = when {
+        rows != null -> rows.text
+        editingBig -> null
+        content == TextEditorViewModel.Content.Field -> vm.field.text
         else -> null
     }
     val matches by produceState(emptyList<Int>(), q, haystack, findOpen) {
         value = if (!findOpen || haystack == null || q.isEmpty()) emptyList()
         else withContext(Dispatchers.Default) { findAll(haystack, q) }
     }
+    val outside by produceState(
+        emptyList<Int>() to emptyList<Int>(),
+        q, big?.doc, big?.ws, big?.we, findOpen && editingBig,
+    ) {
+        val b = big
+        if (!findOpen || !editingBig || b == null || q.isEmpty()) { value = emptyList<Int>() to emptyList(); return@produceState }
+        val d = b.doc
+        val s = b.ws
+        val e = b.we
+        value = withContext(Dispatchers.Default) { b.outsideMatches(d, s, e, q) }
+    }
+    val windowText = big?.field?.text
+    val inside = if (findOpen && editingBig && q.isNotEmpty() && windowText != null) remember(q, windowText) { findAll(windowText, q) } else emptyList()
+    val bigMatches = if (editingBig && findOpen && q.isNotEmpty()) remember(outside, inside) { BigMatches(outside.first, inside, outside.second) } else BigMatches.None
+    val matchCount = if (editingBig) bigMatches.size else matches.size
     LaunchedEffect(q) { current = 0 }
-    LaunchedEffect(matches) { if (current >= matches.size) current = 0 }
+    LaunchedEffect(matches, matchCount) { if (current >= matchCount) current = 0 }
     val currentAt = if (findOpen) matches.getOrNull(current) ?: -1 else -1
+    // A big file being edited: go to the current match, moving the window if it is outside it. Not when
+    // only the window's text changed (typing), so this is keyed on the outside matches, not the inside ones.
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    LaunchedEffect(current, q, outside, findOpen, editingBig) {
+        val b = big
+        if (!editingBig || b == null || !findOpen || q.isEmpty()) return@LaunchedEffect
+        val m = bigMatches
+        val i = current
+        if (i !in 0 until m.size) return@LaunchedEffect
+        val y = listState.layoutInfo.viewportSize.height / 3
+        val nb = m.before.size
+        val ni = m.inside.size
+        when {
+            i >= nb && i < nb + ni -> {
+                val at = m.inside[i - nb]
+                b.field.edit { selection = TextRange(at, (at + q.length).coerceAtMost(length)) }
+                b.reveal(at, y)
+            }
+            else -> {
+                val after = i >= nb + ni
+                val at = if (after) m.after[i - nb - ni] else m.before[i]
+                val off = b.recentreOnMatch(after, at, q.length)
+                b.jumpTo(listState, with(density) { 20.sp.toPx() }, off, y)
+            }
+        }
+    }
     // Bring the current match into view (and select it while editing, so typing replaces it).
     LaunchedEffect(currentAt) {
         if (currentAt < 0) return@LaunchedEffect
-        when (content) {
-            TextEditorViewModel.Content.Field -> {
+        when {
+            rows != null -> listState.animateScrollToItem((lineOf(rows.starts, currentAt) - 3).coerceAtLeast(0))
+            content == TextEditorViewModel.Content.Field -> {
                 if (vm.editing) vm.field.edit { selection = TextRange(currentAt, (currentAt + q.length).coerceAtMost(length)) }
                 val l = layout ?: return@LaunchedEffect
                 val line = l.getLineForOffset(currentAt.coerceAtMost(l.layoutInput.text.length))
@@ -353,13 +557,47 @@ fun TextEditorScreen(location: FsLocation) {
                 }
                 scroll.animateScrollTo(y.coerceIn(0, scroll.maxValue))
             }
-            is TextEditorViewModel.Content.Lines -> listState.animateScrollToItem((lineOf(content.starts, currentAt) - 3).coerceAtLeast(0))
             else -> {}
         }
     }
 
+    // Editing a long text: the field starts at the line that was at the top of the list.
+    var editFromLine by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(editFromLine) {
+        val line = editFromLine ?: return@LaunchedEffect
+        // Not keyed on the layout: moving the cursor lays the field out again, which would cancel this.
+        val l = withTimeoutOrNull(5_000) { snapshotFlow { layout }.filterNotNull().first() }
+        val starts = vm.lines?.starts
+        if (l == null || starts == null) { editFromLine = null; return@LaunchedEffect }
+        val at = starts[line.coerceIn(0, starts.size - 1)].coerceAtMost(l.layoutInput.text.length)
+        vm.field.edit { selection = TextRange(at) }
+        // The field's scroll range follows its layout a frame or so later, and the first layout can be
+        // measured at another width (before the line numbers): place the line by the layout in use then.
+        withTimeoutOrNull(1_000) { snapshotFlow { scroll.maxValue }.first { it > 0 } }
+        withFrameNanos { }
+        val now = layout ?: l
+        val y = now.getLineTop(now.getLineForOffset(at.coerceAtMost(now.layoutInput.text.length))).roundToInt()
+        scroll.scrollTo(y.coerceIn(0, scroll.maxValue))
+        editFromLine = null
+    }
+    // Done editing a long text: the list goes to the line the cursor was on.
+    var wasEditing by remember { mutableStateOf(false) }
+    LaunchedEffect(vm.editing) {
+        if (vm.editing) { wasEditing = true; return@LaunchedEffect }
+        if (!wasEditing) return@LaunchedEffect
+        wasEditing = false
+        if (!vm.lazy) return@LaunchedEffect
+        val left = vm.leftAtLine
+        val line = if (left != null) {
+            // The rows may be rebuilding after a save.
+            withTimeoutOrNull(10_000) { snapshotFlow { vm.lines }.filterNotNull().first() }
+            left
+        } else lineAndColumn(vm.field.text, vm.field.selection.start).first - 1
+        listState.scrollToItem(line.coerceIn(0, ((vm.lines?.starts?.size ?: 1) - 1).coerceAtLeast(0)))
+    }
+
     fun stopEditing() {
-        if (vm.dirty) confirmLeave = true else { vm.editing = false; vm.refreshIfChanged() }
+        if (vm.dirty) confirmLeave = true else { vm.endEdit(); vm.refreshIfChanged() }
     }
 
     // Back from another app (that may have changed the file): show what's there now.
@@ -369,15 +607,28 @@ fun TextEditorScreen(location: FsLocation) {
     }
 
     fun startEditing() {
+        if (reading && vm.lines != null && vm.windowed) {
+            // A big file: the window opens around the line at the top, which stays where it is on screen.
+            val line = listState.firstVisibleItemIndex
+            val b = vm.beginWindowEdit(line)
+            if (b != null) {
+                b.jumpTo(listState, with(density) { 20.sp.toPx() }, b.field.selection.start, -listState.firstVisibleItemScrollOffset)
+                return
+            }
+        }
+        if (reading && vm.lines != null) {
+            layout = null
+            editFromLine = listState.firstVisibleItemIndex
+        }
         vm.editing = true
-        if (vm.field.text.isEmpty()) scope.launch { focus.requestFocus() }
+        if (vm.docEmpty) scope.launch { focus.requestFocus() }
     }
 
     // An empty file (just made with New file) has nothing to read: start typing right away. Once only.
     var autoEdited by rememberSaveable { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(vm.canEdit) {
-        if (vm.canEdit && !autoEdited && !vm.editing && vm.field.text.isEmpty()) {
+        if (vm.canEdit && !autoEdited && !vm.editing && vm.docEmpty) {
             autoEdited = true
             startEditing()
             // The field only takes typing once it has recomposed as editable: focus it then, with the keyboard.
@@ -394,8 +645,10 @@ fun TextEditorScreen(location: FsLocation) {
 
     val subtitle = when {
         vm.editing -> {
-            val (line, col) = remember(vm.field.text, vm.field.selection) { lineAndColumn(vm.field.text, vm.field.selection.start) }
-            "Line $line, column $col" + if (vm.dirty) " · Edited" else ""
+            val field = vm.activeField
+            val (line, col) = remember(field.text, field.selection) { lineAndColumn(field.text, field.selection.start) }
+            // In a window, the line is counted from the window's first.
+            "Line ${line + (big?.ws ?: 0)}, column $col" + if (vm.dirty) " · Edited" else ""
         }
         content !is TextEditorViewModel.Content.Field && content !is TextEditorViewModel.Content.Lines ->
             if (vm.item != null) Format.size(vm.size) else ""
@@ -404,13 +657,16 @@ fun TextEditorScreen(location: FsLocation) {
             Format.size(vm.size),
             vm.encoding.label.takeIf { it != "UTF-8" },
             "CRLF".takeIf { vm.encoding.crlf },
-            "Read-only".takeIf { content == TextEditorViewModel.Content.Field && (!vm.writable || vm.forced) },
-            "Too large to edit".takeIf { content is TextEditorViewModel.Content.Lines && !vm.forced },
+            "Read-only".takeIf { (content == TextEditorViewModel.Content.Field || content is TextEditorViewModel.Content.Lines) && (!vm.writable || vm.forced || vm.encoding.lossy) },
+            "Loading…".takeIf { vm.loadingMore },
         ).joinToString(" · ")
     }
     val ready = content == TextEditorViewModel.Content.Field || content is TextEditorViewModel.Content.Lines
     val readScroll = if (showPreview) previewScroll else scroll
-    val fabVisible = vm.canEdit && !vm.editing && !findOpen && (!readScroll.lastScrolledForward || !readScroll.canScrollForward && readScroll.maxValue == 0)
+    val fabVisible = vm.canEdit && !vm.editing && !findOpen && when {
+        showPreview || rows == null -> !readScroll.lastScrolledForward || !readScroll.canScrollForward && readScroll.maxValue == 0
+        else -> !listState.lastScrolledForward || !listState.canScrollForward && !listState.canScrollBackward
+    }
 
     Scaffold(
         modifier = Modifier.onPreviewKeyEvent { e ->
@@ -424,8 +680,8 @@ fun TextEditorScreen(location: FsLocation) {
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    if (vm.editing) IconButton(onClick = ::stopEditing) { Icon(Icons.Rounded.Close, "Stop editing") }
-                    else IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                    if (vm.editing) TipIconButton(Icons.Rounded.Close, "Stop editing", onClick = ::stopEditing)
+                    else TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() })
                 },
                 title = {
                     Column {
@@ -441,24 +697,22 @@ fun TextEditorScreen(location: FsLocation) {
                 },
                 actions = {
                     if (vm.editing) {
-                        IconButton(onClick = { vm.field.undoState.undo() }, enabled = vm.field.undoState.canUndo) {
-                            Icon(Icons.AutoMirrored.Rounded.Undo, "Undo")
-                        }
-                        IconButton(onClick = { vm.field.undoState.redo() }, enabled = vm.field.undoState.canRedo) {
-                            Icon(Icons.AutoMirrored.Rounded.Redo, "Redo")
-                        }
-                        IconButton(onClick = { findOpen = !findOpen }) { Icon(Icons.Rounded.Search, "Find") }
-                        IconButton(onClick = { vm.save() }, enabled = vm.dirty && !vm.saving) { Icon(Icons.Rounded.Save, "Save") }
+                        TipIconButton(Icons.AutoMirrored.Rounded.Undo, "Undo", onClick = { vm.activeField.undoState.undo() }, enabled = vm.activeField.undoState.canUndo)
+                        TipIconButton(Icons.AutoMirrored.Rounded.Redo, "Redo", onClick = { vm.activeField.undoState.redo() }, enabled = vm.activeField.undoState.canRedo)
+                        TipIconButton(Icons.Rounded.Search, "Find", onClick = { findOpen = !findOpen })
+                        TipIconButton(Icons.Rounded.Save, "Save", onClick = { vm.save() }, enabled = vm.dirty && !vm.saving)
                     } else {
-                        if (markdown && content == TextEditorViewModel.Content.Field) {
-                            IconButton(onClick = { preview = !preview; if (preview) findOpen = false }) {
-                                if (preview) Icon(Icons.Rounded.Code, "Show the Markdown source")
-                                else Icon(Icons.Rounded.Visibility, "Show it formatted")
+                        if (markdown && content == TextEditorViewModel.Content.Field && !vm.windowed) {
+                            Tip(if (preview) "Show the Markdown source" else "Show it formatted") {
+                                IconButton(onClick = { preview = !preview; if (preview) findOpen = false }) {
+                                    if (preview) Icon(Icons.Rounded.Code, "Show the Markdown source")
+                                    else Icon(Icons.Rounded.Visibility, "Show it formatted")
+                                }
                             }
                         }
-                        if (ready) IconButton(onClick = { preview = false; findOpen = !findOpen }) { Icon(Icons.Rounded.Search, "Find") }
+                        if (ready) TipIconButton(Icons.Rounded.Search, "Find", onClick = { preview = false; findOpen = !findOpen })
                         Box {
-                            IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "More") }
+                            TipIconButton(Icons.Rounded.MoreVert, "More", onClick = { menu = true })
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 if (ready && !showPreview) DropdownMenuItem(
                                     enabled = !vm.mustWrap,
@@ -467,6 +721,18 @@ fun TextEditorScreen(location: FsLocation) {
                                     trailingIcon = { Checkbox(checked = settings.textWrap || vm.mustWrap, onCheckedChange = null, enabled = !vm.mustWrap) },
                                     onClick = { c.settings.setTextWrap(!settings.textWrap) },
                                 )
+                                if (rows != null && !showPreview) {
+                                    DropdownMenuItem(
+                                        text = { Text("Go to start") },
+                                        leadingIcon = { Icon(Icons.Rounded.VerticalAlignTop, null) },
+                                        onClick = { menu = false; scope.launch { listState.scrollToItem(0) } },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Go to end") },
+                                        leadingIcon = { Icon(Icons.Rounded.VerticalAlignBottom, null) },
+                                        onClick = { menu = false; scope.launch { listState.scrollToItem((rows.starts.size - 1).coerceAtLeast(0)) } },
+                                    )
+                                }
                                 vm.item?.let { item ->
                                     DropdownMenuItem(
                                         text = { Text("Open with") },
@@ -506,10 +772,10 @@ fun TextEditorScreen(location: FsLocation) {
             AnimatedVisibility(findOpen && ready, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                 FindBar(
                     query = query,
-                    count = matches.size,
+                    count = matchCount,
                     current = current,
-                    onPrevious = { if (matches.isNotEmpty()) current = (current - 1 + matches.size) % matches.size },
-                    onNext = { if (matches.isNotEmpty()) current = (current + 1) % matches.size },
+                    onPrevious = { if (matchCount > 0) current = (current - 1 + matchCount) % matchCount },
+                    onNext = { if (matchCount > 0) current = (current + 1) % matchCount },
                     onClose = { findOpen = false },
                 )
             }
@@ -541,12 +807,46 @@ fun TextEditorScreen(location: FsLocation) {
                             }
                         },
                     )
-                    TextEditorViewModel.Content.Field -> if (showPreview) {
+                    TextEditorViewModel.Content.Field -> if (reading && rows == null) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
+                    } else if (showPreview) {
                         val text = remember(vm.field.text) { vm.field.text.toString() }
                         MarkdownPreview(
                             text, previewScroll,
                             onLink = { link -> scope.launch { openLink(context, c, nav, location, link) } },
                             modifier = Modifier.fillMaxSize(),
+                        )
+                    } else if (rows != null) {
+                        LinesView(
+                            text = rows.text,
+                            starts = rows.starts,
+                            longest = rows.longest,
+                            lang = vm.lang,
+                            wrap = settings.textWrap || vm.mustWrap,
+                            query = if (findOpen) q else "",
+                            current = currentAt,
+                            matches = matches,
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().padding(top = 4.dp),
+                        )
+                    } else if (editingBig && big != null) {
+                        WindowedLines(
+                            doc = big,
+                            lang = vm.lang,
+                            prose = Languages.isProse(vm.lang),
+                            query = if (findOpen) q else "",
+                            matches = bigMatches,
+                            current = current,
+                            state = listState,
+                            focus = focus,
+                            onRowTap = { before, row, col, y ->
+                                // The window follows the tap; the tapped line stays where it is on screen.
+                                val off = big.recentreOnRow(before, row, col)
+                                // The line's start in the window, so the line (not the cursor's row) keeps its place.
+                                val lineStart = big.field.text.lastIndexOf('\n', (off - 1).coerceAtLeast(0)).let { if (off == 0) 0 else it + 1 }
+                                big.jumpTo(listState, with(density) { 20.sp.toPx() }, lineStart, y, focus = true)
+                            },
+                            modifier = Modifier.fillMaxSize().padding(top = 4.dp),
                         )
                     } else {
                         CodeField(
@@ -587,7 +887,7 @@ fun TextEditorScreen(location: FsLocation) {
         title = { Text("Save changes?") },
         text = { Text("Your changes to “${location.name}” aren't saved yet.") },
         confirmButton = {
-            TextButton(onClick = { confirmLeave = false; vm.save(then = { vm.editing = false }) }) { Text("Save") }
+            TextButton(onClick = { confirmLeave = false; vm.save(then = { vm.endEdit() }) }) { Text("Save") }
         },
         dismissButton = {
             Row {
@@ -684,9 +984,9 @@ private fun FindBar(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
-            IconButton(onClick = onPrevious, enabled = count > 0) { Icon(Icons.Rounded.KeyboardArrowUp, "Previous match") }
-            IconButton(onClick = onNext, enabled = count > 0) { Icon(Icons.Rounded.KeyboardArrowDown, "Next match") }
-            IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "Close find") }
+            TipIconButton(Icons.Rounded.KeyboardArrowUp, "Previous match", onClick = onPrevious, enabled = count > 0)
+            TipIconButton(Icons.Rounded.KeyboardArrowDown, "Next match", onClick = onNext, enabled = count > 0)
+            TipIconButton(Icons.Rounded.Close, "Close find", onClick = onClose)
         }
     }
 }

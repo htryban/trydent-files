@@ -2,6 +2,8 @@ package com.trydent.files.ui.root
 
 import android.content.Intent
 import com.trydent.files.ui.components.AppBottomSheet
+import com.trydent.files.ui.components.Tip
+import com.trydent.files.ui.components.TipIconButton
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
@@ -508,11 +510,13 @@ private fun ModulesScaffold(
         topBar = {
             LargeTopAppBar(
                 title = { Text(title) },
-                navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+                navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
                 actions = {
-                    IconButton(onClick = onRefresh, enabled = root is RootState.Granted) { Icon(Icons.Rounded.Refresh, "Refresh") }
-                    if (onOpenManager != null) IconButton(onClick = onOpenManager) {
-                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, openManagerLabel)
+                    TipIconButton(Icons.Rounded.Refresh, "Refresh", onClick = onRefresh, enabled = root is RootState.Granted)
+                    if (onOpenManager != null) Tip(openManagerLabel) {
+                        IconButton(onClick = onOpenManager) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, openManagerLabel)
+                        }
                     }
                 },
                 scrollBehavior = scroll,

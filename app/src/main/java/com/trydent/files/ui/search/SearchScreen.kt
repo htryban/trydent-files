@@ -48,7 +48,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -118,6 +117,7 @@ import com.trydent.files.ui.browser.displayName
 import com.trydent.files.ui.browser.openItem
 import com.trydent.files.ui.browser.rememberFileActionsState
 import com.trydent.files.ui.components.EmptyState
+import com.trydent.files.ui.components.TipIconButton
 import com.trydent.files.ui.components.IconTile
 import com.trydent.files.ui.components.SortChip
 import com.trydent.files.ui.components.primaryTone
@@ -272,12 +272,10 @@ fun SearchScreen(origin: SearchOrigin) {
                         )
                     },
                     leadingIcon = {
-                        IconButton(onClick = { keyboard?.hide(); nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                        TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { keyboard?.hide(); nav.back() })
                     },
                     trailingIcon = {
-                        if (field.text.isNotEmpty()) IconButton(onClick = { setText(""); focus.requestFocus() }) {
-                            Icon(Icons.Rounded.Close, "Clear")
-                        }
+                        if (field.text.isNotEmpty()) TipIconButton(Icons.Rounded.Close, "Clear", onClick = { setText(""); focus.requestFocus() })
                     },
                     singleLine = true,
                     shape = CircleShape,
@@ -660,9 +658,7 @@ private fun HitRow(hit: SearchHit, primary: String, onOpen: () -> Unit, onShowIn
                 color = MaterialTheme.colorScheme.outline,
             )
         }
-        IconButton(onClick = onShowInFolder) {
-            Icon(Icons.Rounded.FolderOpen, "Show in folder", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        TipIconButton(Icons.Rounded.FolderOpen, "Show in folder", onClick = onShowInFolder, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -784,7 +780,7 @@ private fun IdleContent(recents: List<String>, onRecent: (String) -> Unit, onRem
                     Icon(Icons.Rounded.History, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.width(20.dp))
                     Text(r, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    IconButton(onClick = { onRemove(r) }) { Icon(Icons.Rounded.Close, "Remove", tint = MaterialTheme.colorScheme.outline) }
+                    TipIconButton(Icons.Rounded.Close, "Remove", onClick = { onRemove(r) }, tint = MaterialTheme.colorScheme.outline)
                 }
             }
         }

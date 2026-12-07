@@ -53,6 +53,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -67,6 +68,8 @@ import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownTypography
 import com.trydent.files.core.text.Lang
 import com.trydent.files.core.text.Tok
+import com.trydent.files.ui.components.FastScrollbar
+import com.trydent.files.ui.components.rememberFastScrollTarget
 import com.trydent.files.ui.theme.LocalDarkTheme
 import kotlin.math.max
 
@@ -86,7 +89,8 @@ class CodeColors(private val styles: List<SpanStyle>, val match: Color, val curr
 fun rememberCodeColors(): CodeColors {
     val dark = LocalDarkTheme.current
     val gutter = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-    return remember(dark, gutter) {
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    return remember(dark, gutter, onSurface) {
         fun c(v: Long) = SpanStyle(color = Color(v))
         // Dark: soft pastels; light: deeper versions of the same hues.
         val keyword = if (dark) 0xFFC792EA else 0xFF7B1FA2
@@ -97,6 +101,8 @@ fun rememberCodeColors(): CodeColors {
         val comment = if (dark) 0xFF8A95A5 else 0xFF6E7781
         val variable = if (dark) 0xFFF07178 else 0xFFC62828
         val key = if (dark) 0xFF89DDFF else 0xFF00737F
+        // Log levels: grey, blue, green, amber, red, magenta-red; bold so they read down a column.
+        fun level(v: Long) = SpanStyle(color = Color(v), fontWeight = FontWeight.Bold)
         val styles = Tok.entries.map { t ->
             when (t) {
                 Tok.Keyword -> c(keyword)
@@ -119,6 +125,15 @@ fun rememberCodeColors(): CodeColors {
                 Tok.Removed -> c(variable)
                 Tok.Error -> c(if (dark) 0xFFFF7A7A else 0xFFC62828)
                 Tok.Warning -> c(type)
+                Tok.LogVerbose -> level(if (dark) 0xFF9AA5B1 else 0xFF6B7280)
+                Tok.LogDebug -> level(if (dark) 0xFF6CB6FF else 0xFF1D5FD0)
+                Tok.LogInfo -> level(if (dark) 0xFF69DB7C else 0xFF1B7F37)
+                Tok.LogWarn -> level(if (dark) 0xFFFFB74D else 0xFFB45309)
+                Tok.LogError -> level(if (dark) 0xFFFF6B6B else 0xFFC62828)
+                Tok.LogFatal -> level(if (dark) 0xFFFF5FA2 else 0xFFB0126A)
+                Tok.LogDim -> SpanStyle(color = onSurface.copy(alpha = 0.72f))
+                Tok.LogAddr -> SpanStyle(color = Color(number).copy(alpha = 0.72f))
+                Tok.LogCrash -> level(if (dark) 0xFFFF7A7A else 0xFFC62828)
             }
         }
         CodeColors(
@@ -135,6 +150,9 @@ fun codeTextStyle() = TextStyle(
     fontFamily = FontFamily.Monospace,
     fontSize = 13.sp,
     lineHeight = 20.sp,
+    // Untrimmed: a line on its own (a row of a long file) is as tall as a line inside a text field,
+    // so an editing window among the rows doesn't open up the spacing.
+    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
     color = MaterialTheme.colorScheme.onSurface,
 )
 
@@ -169,14 +187,16 @@ fun lineStarts(text: CharSequence): IntArray {
 
 /** Colors the text by its language and marks find matches; the text itself is left alone. */
 @OptIn(ExperimentalFoundationApi::class)
-private class Highlighter(
+internal class Highlighter(
     private val lang: Lang?,
     private val colors: CodeColors,
     private val query: String,
     private val current: Int,
 ) : OutputTransformation {
     override fun TextFieldBuffer.transformOutput() {
-        val text = asCharSequence()
+        // One copy: the buffer's own CharSequence costs a call through its gap buffer per character,
+        // which made the scanners several times slower (profiled on the phone).
+        val text = asCharSequence().toString()
         val len = text.length
         if (lang != null && len <= HIGHLIGHT_LIMIT) {
             var n = 0
@@ -197,7 +217,7 @@ private class Highlighter(
 }
 
 /** A new line starts with the same indent as the one before it. */
-private object KeepIndent : InputTransformation {
+internal object KeepIndent : InputTransformation {
     override fun TextFieldBuffer.transformInput() {
         if (changes.changeCount != 1) return
         val range = changes.getRange(0)
@@ -299,7 +319,7 @@ private fun LineNumbers(layout: TextLayoutResult?, scroll: ScrollState, colors: 
 }
 
 /** One line of a large file, colored on its own (constructs spanning lines aren't followed). */
-private fun styledLine(text: String, start: Int, end: Int, lang: Lang?, colors: CodeColors, query: String, current: Int, matches: List<Int>): AnnotatedString =
+internal fun styledLine(text: String, start: Int, end: Int, lang: Lang?, colors: CodeColors, query: String, current: Int, matches: List<Int>): AnnotatedString =
     buildAnnotatedString {
         append(text, start, end)
         if (lang != null && end - start <= 20_000) {
@@ -315,7 +335,10 @@ private fun styledLine(text: String, start: Int, end: Int, lang: Lang?, colors: 
         }
     }
 
-/** A file too large to edit, shown line by line (only the lines on screen are laid out). */
+/**
+ * A long text shown line by line (only the lines on screen are laid out), with a handle to get
+ * through it fast. Lines may only grow at the end while the rest of a file loads.
+ */
 @Composable
 fun LinesView(
     text: String,
@@ -351,29 +374,32 @@ fun LinesView(
         val col = current - starts[lineOf(starts, current)]
         pan = (col * charWidth - margin).coerceIn(0f, maxPan)
     }
-    LazyColumn(
-        state = state,
-        modifier = modifier.then(if (wrap) Modifier else Modifier.scrollable(panState, Orientation.Horizontal)),
-        contentPadding = PaddingValues(bottom = 24.dp),
-    ) {
-        items(starts.size) { i ->
-            val s = starts[i]
-            val e = if (i + 1 < starts.size) starts[i + 1] - 1 else text.length
-            val line = remember(i, lang, colors, query, current, matches) { styledLine(text, s, e, lang, colors, query, current, matches) }
-            Row(Modifier.fillMaxWidth()) {
-                Text("${i + 1}", style = numberStyle, modifier = Modifier.width(gutter).padding(end = 4.dp, top = 1.dp))
-                Box(Modifier.weight(1f).padding(start = 10.dp, end = 12.dp).clipToBounds()) {
-                    if (wrap) Text(line, style = style)
-                    else Text(
-                        line,
-                        style = style,
-                        softWrap = false,
-                        maxLines = 1,
-                        modifier = Modifier.wrapContentWidth(Alignment.Start, unbounded = true).graphicsLayer { translationX = -pan },
-                    )
+    Box(modifier) {
+        LazyColumn(
+            state = state,
+            modifier = Modifier.fillMaxSize().then(if (wrap) Modifier else Modifier.scrollable(panState, Orientation.Horizontal)),
+            contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+            items(starts.size) { i ->
+                val s = starts[i]
+                val e = if (i + 1 < starts.size) starts[i + 1] - 1 else text.length
+                val line = remember(text, i, lang, colors, query, current, matches) { styledLine(text, s, e, lang, colors, query, current, matches) }
+                Row(Modifier.fillMaxWidth()) {
+                    Text("${i + 1}", style = numberStyle, modifier = Modifier.width(gutter).padding(end = 4.dp, top = 1.dp))
+                    Box(Modifier.weight(1f).padding(start = 10.dp, end = 12.dp).clipToBounds()) {
+                        if (wrap) Text(line, style = style)
+                        else Text(
+                            line,
+                            style = style,
+                            softWrap = false,
+                            maxLines = 1,
+                            modifier = Modifier.wrapContentWidth(Alignment.Start, unbounded = true).graphicsLayer { translationX = -pan },
+                        )
+                    }
                 }
             }
         }
+        FastScrollbar(rememberFastScrollTarget(state), Modifier.align(Alignment.TopEnd)) { i -> "Line ${"%,d".format(i + 1)}" }
     }
 }
 

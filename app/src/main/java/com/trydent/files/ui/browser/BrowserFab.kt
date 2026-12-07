@@ -1,5 +1,7 @@
 package com.trydent.files.ui.browser
 
+import com.trydent.files.ui.components.Tip
+import com.trydent.files.ui.components.TipIconButton
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -37,7 +39,6 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonMenu
 import androidx.compose.material3.FloatingActionButtonMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,6 +49,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +68,14 @@ import com.trydent.files.core.util.Format
 import com.trydent.files.core.vfs.FsLocation
 
 private val cornerOrigin = TransformOrigin(1f, 1f)
+
+/**
+ * A folder just made from the clipboard card, to open with the card already up, so what's on the
+ * clipboard goes into it with one tap. The folder's screen takes it (see [BrowserScreen]).
+ */
+internal object ClipCardAt {
+    var location by mutableStateOf<FsLocation?>(null)
+}
 
 /** Dims the content behind an open FAB menu or clipboard card; a tap closes it. */
 @Composable
@@ -95,6 +106,8 @@ fun BrowserFab(
     onClipOpen: (Boolean) -> Unit,
     onNewFolder: () -> Unit,
     onNewFile: () -> Unit,
+    /** New folder from the clipboard card: make it, then open it with the card up. */
+    onNewFolderForClip: () -> Unit,
 ) {
     // The clipboard empties while the card shrinks away; keep drawing what it held until it's gone.
     val held = remember { arrayOfNulls<ClipState>(1) }
@@ -124,9 +137,11 @@ fun BrowserFab(
                     // button sits where the clipboard button does (and centred on the rail).
                     modifier = Modifier.offset(x = 16.dp, y = 16.dp),
                     button = {
-                        ToggleFloatingActionButton(checked = addOpen, onCheckedChange = onAddOpen) {
-                            val icon by remember { derivedStateOf { if (checkedProgress > 0.5f) Icons.Rounded.Close else Icons.Rounded.Add } }
-                            Icon(rememberVectorPainter(icon), contentDescription = if (addOpen) "Close" else "Add", modifier = Modifier.animateIcon({ checkedProgress }))
+                        Tip(if (addOpen) "Close" else "Add") {
+                            ToggleFloatingActionButton(checked = addOpen, onCheckedChange = onAddOpen) {
+                                val icon by remember { derivedStateOf { if (checkedProgress > 0.5f) Icons.Rounded.Close else Icons.Rounded.Add } }
+                                Icon(rememberVectorPainter(icon), contentDescription = if (addOpen) "Close" else "Add", modifier = Modifier.animateIcon({ checkedProgress }))
+                            }
                         }
                     },
                 ) {
@@ -141,16 +156,20 @@ fun BrowserFab(
                         icon = { Icon(Icons.Rounded.CreateNewFolder, null) },
                     )
                 }
-                1 -> FloatingActionButton(
-                    onClick = { onClipOpen(true) },
-                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                ) {
-                    BadgedBox(badge = { Badge { Text((held[0]?.items?.size ?: 0).toString()) } }) {
-                        Icon(Icons.Rounded.ContentPaste, "Clipboard")
+                1 -> Tip("Clipboard") {
+                    FloatingActionButton(
+                        onClick = { onClipOpen(true) },
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    ) {
+                        BadgedBox(badge = { Badge { Text((held[0]?.items?.size ?: 0).toString()) } }) {
+                            Icon(Icons.Rounded.ContentPaste, "Clipboard")
+                        }
                     }
                 }
-                else -> held[0]?.let { ClipCard(it, location, folderName, onCollapse = { onClipOpen(false) }) }
+                else -> held[0]?.let {
+                    ClipCard(it, location, folderName, onCollapse = { onClipOpen(false) }, onNewFolder = { onClipOpen(false); onNewFolderForClip() })
+                }
             }
         }
     }
@@ -176,7 +195,7 @@ private fun summaryText(s: ClipSummary): String {
 }
 
 @Composable
-private fun ClipCard(clip: ClipState, location: FsLocation, folderName: String, onCollapse: () -> Unit) {
+private fun ClipCard(clip: ClipState, location: FsLocation, folderName: String, onCollapse: () -> Unit, onNewFolder: () -> Unit) {
     val c = LocalAppContainer.current
     val summary by c.ops.clipSummary.collectAsStateWithLifecycle()
     val primary = c.storage.primaryPath
@@ -196,7 +215,7 @@ private fun ClipCard(clip: ClipState, location: FsLocation, folderName: String, 
         Column(Modifier.padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("$verb ${Format.items(clip.items.size)}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                IconButton(onClick = onCollapse) { Icon(Icons.Rounded.KeyboardArrowDown, "Collapse") }
+                TipIconButton(Icons.Rounded.KeyboardArrowDown, "Collapse", onClick = onCollapse)
             }
             Column(Modifier.padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -226,12 +245,20 @@ private fun ClipCard(clip: ClipState, location: FsLocation, folderName: String, 
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(
-                "Into $folderName",
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
-                modifier = Modifier.padding(top = 12.dp, end = 8.dp),
-            )
+            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Into $folderName",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+                // Somewhere new to put it: makes the folder and opens it, with this card up again there.
+                TextButton(onClick = onNewFolder) {
+                    Icon(Icons.Rounded.CreateNewFolder, null, Modifier.size(18.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text("New folder")
+                }
+            }
             if (reason != null) Text(
                 reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(top = 2.dp, end = 8.dp),

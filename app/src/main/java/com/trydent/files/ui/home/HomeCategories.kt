@@ -2,6 +2,8 @@ package com.trydent.files.ui.home
 
 import androidx.compose.animation.core.Animatable
 import com.trydent.files.ui.components.AppBottomSheet
+import com.trydent.files.ui.components.Tip
+import com.trydent.files.ui.components.TipIconButton
 import androidx.compose.animation.core.AnimationVector2D
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
@@ -34,7 +36,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -351,6 +352,7 @@ private fun CategoryTile(
                         stats.count == 0 && stats.needsRoot -> "Needs root access"
                         stats.folders > 1 -> "${stats.folders} folders · ${Format.size(stats.bytes)}"
                         stats.count == 0 -> "Empty"
+                        stats.needsRoot -> "${Format.items(stats.count)} · more with root"
                         else -> "${Format.items(stats.count)} · ${Format.size(stats.bytes)}"
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -360,15 +362,17 @@ private fun CategoryTile(
                 )
             }
             if (editing) {
-                Surface(
-                    onClick = onRemove,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(32.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Close, "Remove ${ref.title} from Home", Modifier.size(18.dp))
+                Tip("Remove ${ref.title} from Home", Modifier.align(Alignment.TopEnd)) {
+                    Surface(
+                        onClick = onRemove,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(6.dp).size(32.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Close, "Remove ${ref.title} from Home", Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -421,6 +425,7 @@ private val Category.description: String
         Category.Audio -> "Music, recordings and other audio"
         Category.Documents -> "PDFs, Office files, text and e-books"
         Category.Apps -> "APK installers"
+        Category.Logs -> "Crash dumps, ANR traces and log files"
     }
 
 /**
@@ -473,7 +478,7 @@ fun CategoryChooserSheet(
                             onClick = { onShow(ref, !on) },
                             trailing = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = { onEdit(cat) }) { Icon(Icons.Rounded.Edit, "Edit ${cat.name}") }
+                                    TipIconButton(Icons.Rounded.Edit, "Edit ${cat.name}", onClick = { onEdit(cat) })
                                     Checkbox(checked = on, onCheckedChange = { onShow(ref, it) })
                                 }
                             },

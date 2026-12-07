@@ -15,7 +15,9 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
+import android.view.HapticFeedbackConstants
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
@@ -55,6 +57,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -70,7 +73,6 @@ import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -137,6 +139,8 @@ import com.trydent.files.ui.modzip.ModuleZipCleanupScreen
 import com.trydent.files.ui.modzip.ModuleZipVersionsScreen
 import com.trydent.files.ui.browser.BrowserScreen
 import com.trydent.files.ui.pdf.PdfViewerScreen
+import com.trydent.files.ui.category.AppLogFilesScreen
+import com.trydent.files.ui.category.AppLogsScreen
 import com.trydent.files.ui.category.CategoryScreen
 import com.trydent.files.ui.category.CustomCategoryScreen
 import com.trydent.files.ui.home.HomeScreen
@@ -148,7 +152,11 @@ import com.trydent.files.ui.search.SearchScreen
 import com.trydent.files.ui.settings.SettingsScreen
 import com.trydent.files.ui.settings.DefaultAppsScreen
 import com.trydent.files.ui.components.SearchExclusionsScreen
+import com.trydent.files.ui.components.Tip
+import com.trydent.files.ui.components.TipIconButton
 import com.trydent.files.ui.audio.AudioPlayerHost
+import com.trydent.files.ui.components.DoneToastHost
+import com.trydent.files.ui.components.DoneToastState
 import com.trydent.files.ui.audio.MiniPlayer
 import com.trydent.files.ui.video.VideoPlayerHost
 import com.trydent.files.core.video.debugVideo
@@ -212,6 +220,7 @@ fun AppRoot() {
         onDispose { AppStart.atBrowseRoot = { false } }
     }
     val snackbar = remember { SnackbarHostState() }
+    val toast = remember { DoneToastState() }
     val progress by container.ops.progress.collectAsStateWithLifecycle()
     val holder = rememberSaveableStateHolder()
     val adaptive = currentWindowAdaptiveInfo()
@@ -221,6 +230,10 @@ fun AppRoot() {
     val dual = (wide && settings.dualPane || forceDual) && nav.tab == Tab.Browse
     SideEffect { nav.dual = dual }
     val active = remember(nav.activePane) { Navigator(nav, nav.activePane) }
+    // The light tick a tab gives under the finger (Settings › Appearance › Navigation haptics).
+    // The phone's own touch-feedback setting still has the last word.
+    val view = LocalView.current
+    val navTick = { if (settings.navHaptics) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
     val windowHeight = currentWindowDpSize().height
     // Short and wide (a phone on its side): a rail on the side keeps the little height for files.
     val short = windowHeight < 480.dp
@@ -235,6 +248,9 @@ fun AppRoot() {
 
     LaunchedEffect(Unit) {
         container.ops.messages.collect { snackbar.showSnackbar(it) }
+    }
+    LaunchedEffect(Unit) {
+        container.ops.done.collect { toast.show(it) }
     }
     // Back from the root manager: check whether the app was allowed there.
     LifecycleResumeEffect(Unit) {
@@ -262,6 +278,8 @@ fun AppRoot() {
                             .firstOrNull { it.name.equals(cmd.removePrefix("homestyle:"), ignoreCase = true) }
                             ?.let(container.settings::setStorageCardStyle)
                     }
+                    else if (cmd.startsWith("done:")) container.ops.done(cmd.removePrefix("done:"))
+                    else if (cmd.startsWith("msg:")) container.ops.message(cmd.removePrefix("msg:"))
                     else if (cmd.startsWith("audio:")) scope.launch { debugAudio(container, cmd.removePrefix("audio:")) }
                     else if (cmd.startsWith("video-quiet:")) scope.launch { debugVideo(container, cmd.removePrefix("video-quiet:"), quiet = true) }
                     else if (cmd.startsWith("video:")) scope.launch { debugVideo(container, cmd.removePrefix("video:")) }
@@ -302,7 +320,7 @@ fun AppRoot() {
                 Tab.entries.forEach { t ->
                     NavigationSuiteItem(
                         selected = t == nav.tab,
-                        onClick = { active.selectTab(t) },
+                        onClick = { navTick(); active.selectTab(t) },
                         icon = { Icon(if (t == nav.tab) t.selectedIcon else t.icon, contentDescription = null) },
                         label = { Text(t.label) },
                         navigationSuiteType = suiteType,
@@ -315,7 +333,7 @@ fun AppRoot() {
             itemArrangement = if (short) Arrangement.Top else Arrangement.Center,
             railHeader = {
                 if (isRail) RailActions(
-                    onSearch = { active.search() },
+                    onSearch = { navTick(); active.search() },
                     // Short windows: the toggle doesn't fit; Settings has it.
                     dualAvailable = wide && !short && nav.tab == Tab.Browse,
                     dual = settings.dualPane,
@@ -352,6 +370,8 @@ fun AppRoot() {
                         progress?.let { ProgressCard(it, onCancel = container.ops::cancel) }
                     }
                     SnackbarHost(snackbar)
+                    // Not under a full-window player, which shows its own.
+                    if (!viewerOpen) DoneToastHost(toast, Modifier.align(Alignment.CenterHorizontally))
                 }
             }
         }
@@ -363,7 +383,7 @@ fun AppRoot() {
             container.audio.expanded = false
             active.reveal(track)
         })
-        PhotoViewerHost(snackbar, onShowInFolder = { picture ->
+        PhotoViewerHost(snackbar, toast, onShowInFolder = { picture ->
             container.viewer.close()
             active.reveal(picture)
         })
@@ -371,6 +391,13 @@ fun AppRoot() {
             container.video.close()
             active.reveal(video)
         })
+        // Over the audio and video players, which cover the main one. The photo viewer has its own.
+        if (container.viewer.session == null && (container.audio.expanded || container.video.active)) {
+            DoneToastHost(
+                toast,
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp),
+            )
+        }
     }
 
     BackHandler(enabled = !viewerOpen && nav.tab != Tab.Browse && nav.stack(nav.tab, 0).size == 1) {
@@ -477,16 +504,15 @@ private fun RailActions(onSearch: () -> Unit, dualAvailable: Boolean, dual: Bool
     // The rail's header slot keeps to one side: span the collapsed rail's width so the button
     // centers over the tab icons.
     Column(Modifier.width(96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        FloatingActionButton(onClick = onSearch) { Icon(Icons.Rounded.Search, "Search") }
+        Tip("Search") { FloatingActionButton(onClick = onSearch) { Icon(Icons.Rounded.Search, "Search") } }
         if (dualAvailable) {
             Spacer(Modifier.height(8.dp))
-            IconButton(onClick = onToggleDual) {
-                Icon(
-                    if (dual) Icons.Rounded.ViewAgenda else Icons.Rounded.VerticalSplit,
-                    if (dual) "One pane" else "Two panes",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            TipIconButton(
+                if (dual) Icons.Rounded.ViewAgenda else Icons.Rounded.VerticalSplit,
+                if (dual) "One pane" else "Two panes",
+                onClick = onToggleDual,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -763,6 +789,8 @@ private fun Pane(nav: NavState, tab: Tab, pane: Int, backEnabled: Boolean, corne
                 entry<Route.ModuleZipVersions> { ScreenFrame { ModuleZipVersionsScreen(it.location) } }
                 entry<Route.ModuleZips> { ScreenFrame { ModuleZipCleanupScreen() } }
                 entry<Route.StorageMap> { ScreenFrame { StorageMapScreen() } }
+                entry<Route.AppLogs> { ScreenFrame { AppLogsScreen() } }
+                entry<Route.AppLogFiles> { ScreenFrame { AppLogFilesScreen(it.pkg) } }
             },
         )
     }
@@ -891,7 +919,7 @@ private fun ProgressCard(p: OpProgress, onCancel: () -> Unit) {
                         )
                     }
                 }
-                IconButton(onClick = onCancel) { Icon(Icons.Rounded.Close, contentDescription = "Cancel") }
+                TipIconButton(Icons.Rounded.Close, "Cancel", onClick = onCancel)
             }
             Spacer(Modifier.height(6.dp))
             val f = p.fraction

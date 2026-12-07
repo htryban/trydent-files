@@ -83,6 +83,10 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private val _done = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    /** Short success labels, shown as the quick green toast instead of a snackbar. */
+    val done: SharedFlow<String> = _done.asSharedFlow()
+
     /** Folders whose contents changed; open browsers reload when they see their own location. */
     private val _changes = MutableSharedFlow<FsLocation>(extraBufferCapacity = 32)
     val changes: SharedFlow<FsLocation> = _changes.asSharedFlow()
@@ -92,16 +96,18 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
 
     fun copy(items: List<FileItem>) {
         _clipboard.value = ClipState(items, cut = false)
-        message("${plural(items.size)} copied. Open a folder and tap Paste")
+        done("Copied")
     }
     fun cut(items: List<FileItem>) {
         _clipboard.value = ClipState(items, cut = true)
-        message("${plural(items.size)} cut. Open a folder and tap Move here")
+        done("Cut")
     }
     fun clearClipboard() { _clipboard.value = null }
     fun cancel() { job?.cancel() }
     fun notifyChanged(location: FsLocation) { _changes.tryEmit(location) }
     fun message(text: String) { _messages.tryEmit(text) }
+    /** A success the user doesn't need to read: a short label (“Copied”) for the quick green toast. */
+    fun done(label: String) { _done.tryEmit(label) }
 
     fun paste(dest: FsLocation) {
         val clip = _clipboard.value ?: return
@@ -152,7 +158,7 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                     if (clip.cut) item.location.parent?.let { _changes.tryEmit(it) }
                 }
                 if (clip.cut && fromClipboard) _clipboard.value = null
-                message("${if (clip.cut) "Moved" else "Copied"} ${plural(clip.items.size)}")
+                done(if (clip.cut) "Moved" else "Copied")
             } catch (e: CancellationException) {
                 message("${verb.removeSuffix("ing")}ing cancelled")
             } catch (e: Throwable) {
@@ -183,7 +189,7 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                     fss[item.location].delete(item.path)
                     item.location.parent?.let { touched += it }
                 }
-                message(if (trash) "Moved ${plural(items.size)} to trash" else "Deleted ${plural(items.size)}")
+                done(if (trash) "Moved to trash" else "Deleted")
             } catch (e: CancellationException) {
                 message("Delete stopped")
             } catch (e: Throwable) {
@@ -302,7 +308,7 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                 } finally {
                     if (!written) { if (out is Abortable) out.abort() else runCatching { out.close() } }
                 }
-                message("Compressed to “${target.name}”")
+                done("Compressed")
             } catch (e: CancellationException) {
                 message("Compress cancelled")
             } catch (e: Throwable) {

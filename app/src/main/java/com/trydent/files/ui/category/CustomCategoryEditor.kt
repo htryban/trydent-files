@@ -2,6 +2,7 @@ package com.trydent.files.ui.category
 
 import androidx.compose.foundation.border
 import com.trydent.files.ui.components.AppBottomSheet
+import com.trydent.files.ui.components.TipIconButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,7 +31,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -165,7 +165,7 @@ fun CustomCategorySheet(
                             overflow = TextOverflow.StartEllipsis,
                         )
                     }
-                    IconButton(onClick = { folders.remove(f) }) { Icon(Icons.Rounded.Close, "Remove ${f.name}") }
+                    TipIconButton(Icons.Rounded.Close, "Remove ${f.name}", onClick = { folders.remove(f) })
                 }
             }
             OutlinedButton(onClick = { picking = true }, modifier = Modifier.padding(top = 4.dp)) {

@@ -53,6 +53,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.trydent.files.LocalAppContainer
+import com.trydent.files.ui.components.Tip
 import com.trydent.files.core.net.HostKeyProblem
 import com.trydent.files.core.net.NetConnection
 import com.trydent.files.core.net.NetSecrets
@@ -291,11 +292,13 @@ fun ConnectionSheet(
                         keyboard = KeyboardType.Password,
                         transformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         trailing = {
-                            IconButton(onClick = { showPassword = !showPassword }) {
-                                Icon(
-                                    if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    if (showPassword) "Hide password" else "Show password",
-                                )
+                            Tip(if (showPassword) "Hide password" else "Show password") {
+                                IconButton(onClick = { showPassword = !showPassword }) {
+                                    Icon(
+                                        if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        if (showPassword) "Hide password" else "Show password",
+                                    )
+                                }
                             }
                         },
                     )

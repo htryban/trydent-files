@@ -93,7 +93,7 @@ fun FolderCategorySheets(category: FolderCategory) {
             onDismiss = category::close,
             newFolders = listOf(category.folder),
             newName = category.suggestedName,
-            onSaved = { c.ops.message("“${it.name}” is on Home now") },
+            onSaved = { c.ops.done("Added to Home") },
         )
         is CategorySheet.Edit -> CustomCategorySheet(s.category, onDismiss = category::close)
     }

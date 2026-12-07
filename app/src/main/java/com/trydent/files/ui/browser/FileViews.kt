@@ -1,6 +1,7 @@
 package com.trydent.files.ui.browser
 
 import androidx.compose.animation.core.Animatable
+import com.trydent.files.ui.components.TipIconButton
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
@@ -46,7 +47,6 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -211,9 +211,7 @@ fun FileRow(
             }
         }
         if (!selecting) {
-            IconButton(onClick = onMore) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            TipIconButton(Icons.Rounded.MoreVert, "More", onClick = onMore, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             Spacer(Modifier.width(12.dp))
         }

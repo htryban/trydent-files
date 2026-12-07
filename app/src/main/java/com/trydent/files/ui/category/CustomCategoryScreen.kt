@@ -10,7 +10,6 @@ import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -39,6 +38,7 @@ import com.trydent.files.ui.browser.FileActionsHost
 import com.trydent.files.ui.browser.FileCollection
 import com.trydent.files.ui.browser.rememberFileActionsState
 import com.trydent.files.ui.components.EmptyState
+import com.trydent.files.ui.components.TipIconButton
 import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -121,7 +121,7 @@ fun CustomCategoryScreen(id: String) {
     Scaffold(
         topBar = {
             TopAppBar(
-                navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+                navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
                 title = {
                     Column {
                         Text(custom?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -138,16 +138,11 @@ fun CustomCategoryScreen(id: String) {
                 },
                 actions = {
                     if (custom != null) {
-                        IconButton(onClick = {
+                        TipIconButton(if (settings.viewMode == ViewMode.List) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.ViewList, "Change view", onClick = {
                             c.settings.setViewMode(if (settings.viewMode == ViewMode.List) ViewMode.Grid else ViewMode.List)
-                        }) {
-                            Icon(
-                                if (settings.viewMode == ViewMode.List) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.ViewList,
-                                "Change view",
-                            )
-                        }
+                        })
                         Box {
-                            IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "More") }
+                            TipIconButton(Icons.Rounded.MoreVert, "More", onClick = { menu = true })
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 DropdownMenuItem(
                                     text = { Text("Edit category") },

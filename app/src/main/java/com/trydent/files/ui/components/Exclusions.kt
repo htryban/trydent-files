@@ -21,7 +21,6 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -61,7 +60,7 @@ fun SearchExclusionsScreen() {
         topBar = {
             LargeTopAppBar(
                 title = { Text("Excluded from search") },
-                navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+                navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
                 scrollBehavior = scroll,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
@@ -130,7 +129,7 @@ private fun ExclusionRow(loc: FsLocation, primary: String, onInclude: () -> Unit
                 overflow = TextOverflow.StartEllipsis,
             )
         }
-        IconButton(onClick = onInclude) { Icon(Icons.Rounded.Close, "Search “${loc.name}” again") }
+        TipIconButton(Icons.Rounded.Close, "Search “${loc.name}” again", onClick = onInclude)
     }
 }
 

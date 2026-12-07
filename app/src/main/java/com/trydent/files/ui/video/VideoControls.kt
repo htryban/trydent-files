@@ -1,5 +1,7 @@
 package com.trydent.files.ui.video
 
+import com.trydent.files.ui.components.Tip
+import com.trydent.files.ui.components.TipIconButton
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -146,7 +148,7 @@ internal fun VideoControls(
                 .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Close", tint = Color.White) }
+            TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Close", onClick = onBack, tint = Color.White)
             Text(
                 title,
                 Modifier.weight(1f).padding(horizontal = 4.dp),
@@ -156,7 +158,7 @@ internal fun VideoControls(
                 overflow = TextOverflow.MiddleEllipsis,
             )
             Box {
-                IconButton(onClick = { onMenu(true) }) { Icon(Icons.Rounded.MoreVert, "More", tint = Color.White) }
+                TipIconButton(Icons.Rounded.MoreVert, "More", onClick = { onMenu(true) }, tint = Color.White)
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
                     MenuRow("Playback speed", Icons.Rounded.Speed, onSpeed)
                     MenuRow("Play audio only", Icons.Rounded.Headphones, onAudioOnly)
@@ -183,13 +185,15 @@ internal fun VideoControls(
                 if (buffering) {
                     LoadingIndicator(Modifier.size(48.dp), color = Color.White)
                 } else {
-                    IconButton(onClick = onPlayPause, Modifier.size(72.dp)) {
-                        Icon(
-                            if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            if (playing) "Pause" else "Play",
-                            Modifier.size(40.dp),
-                            tint = Color.White,
-                        )
+                    Tip(if (playing) "Pause" else "Play") {
+                        IconButton(onClick = onPlayPause, Modifier.size(72.dp)) {
+                            Icon(
+                                if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                if (playing) "Pause" else "Play",
+                                Modifier.size(40.dp),
+                                tint = Color.White,
+                            )
+                        }
                     }
                 }
             }
@@ -224,11 +228,13 @@ internal fun VideoControls(
                 Text(clock(durationMs), style = MaterialTheme.typography.labelMedium, color = Color.White)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                IconButton(onClick = onToggleFill) {
-                    Icon(if (fill) Icons.Rounded.FitScreen else Icons.Rounded.AspectRatio, if (fill) "Fit to screen" else "Fill screen", tint = Color.White)
+                Tip(if (fill) "Fit to screen" else "Fill screen") {
+                    IconButton(onClick = onToggleFill) {
+                        Icon(if (fill) Icons.Rounded.FitScreen else Icons.Rounded.AspectRatio, if (fill) "Fit to screen" else "Fill screen", tint = Color.White)
+                    }
                 }
-                IconButton(onClick = onRotate) { Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White) }
-                if (canPip) IconButton(onClick = onPip) { Icon(Icons.Rounded.PictureInPictureAlt, "Picture in picture", tint = Color.White) }
+                TipIconButton(Icons.Rounded.ScreenRotation, "Rotate", onClick = onRotate, tint = Color.White)
+                if (canPip) TipIconButton(Icons.Rounded.PictureInPictureAlt, "Picture in picture", onClick = onPip, tint = Color.White)
             }
         }
     }
@@ -242,8 +248,10 @@ private fun MenuRow(label: String, icon: ImageVector, onClick: () -> Unit) {
 @Composable
 private fun RoundButton(icon: ImageVector, description: String, size: androidx.compose.ui.unit.Dp, enabled: Boolean, onClick: () -> Unit) {
     Box(Modifier.size(size).clip(CircleShape).background(Scrim), contentAlignment = Alignment.Center) {
-        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(size)) {
-            Icon(icon, description, Modifier.size(28.dp), tint = Color.White.copy(alpha = if (enabled) 1f else 0.35f))
+        Tip(description) {
+            IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(size)) {
+                Icon(icon, description, Modifier.size(28.dp), tint = Color.White.copy(alpha = if (enabled) 1f else 0.35f))
+            }
         }
     }
 }

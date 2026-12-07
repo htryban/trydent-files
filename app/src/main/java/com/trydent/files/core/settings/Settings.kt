@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.trydent.files.core.open.OpenChoice
 import com.trydent.files.core.search.SearchExclusions
+import com.trydent.files.core.storage.Category
 import com.trydent.files.core.storage.CategoryLayout
 import com.trydent.files.core.storage.CategoryRef
 import com.trydent.files.core.storage.CustomCategory
@@ -61,6 +62,14 @@ enum class StorageCardStyle(val label: String, val description: String) {
     Grid("Grid", "100 squares, one per percent of storage"),
 }
 
+/** How a built-in category (Downloads, Images...) shows its files and the folders they are in. */
+enum class CategoryViewStyle(val label: String, val description: String) {
+    Flat("All files", "Every file in one list, as before"),
+    Folders("Folders", "Like a file explorer: Downloads shows its folders and files; other categories show the folders their files are in"),
+    FoldersOnTop("Folders on top", "A row of folders to swipe through, then every file below"),
+    Grouped("Grouped by folder", "One list with a heading for each folder"),
+}
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.System,
     val dynamicColor: Boolean = true,
@@ -75,6 +84,7 @@ data class AppSettings(
     /** User hid the Home root card (non-rooted device). */
     val rootCardHidden: Boolean = false,
     val storageCardStyle: StorageCardStyle = StorageCardStyle.Wavy,
+    val categoryView: CategoryViewStyle = CategoryViewStyle.FoldersOnTop,
     /** Package of a root manager the user linked by hand (hidden or renamed managers). */
     val linkedManager: String? = null,
     /** Keep a private index of file names for instant search. */
@@ -92,6 +102,8 @@ data class AppSettings(
     val dualPane: Boolean = true,
     /** Where the app opens, instead of Home (any file system). */
     val startFolder: FsLocation? = null,
+    /** A light tick under the finger when switching tabs. */
+    val navHaptics: Boolean = true,
     /** Set once these are the stored values, not the defaults a screen sees before DataStore has loaded. */
     val loaded: Boolean = false,
     /** Pictures open in the app's own viewer (otherwise in another app). */
@@ -138,6 +150,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val root = booleanPreferencesKey("root_enabled")
         val rootCardHidden = booleanPreferencesKey("root_card_hidden")
         val storageCardStyle = stringPreferencesKey("home_storage_style")
+        val categoryView = stringPreferencesKey("category_view")
         val linkedManager = stringPreferencesKey("linked_manager")
         val searchIndex = booleanPreferencesKey("search_index")
         val searchIndexPrompted = booleanPreferencesKey("search_index_prompted")
@@ -147,6 +160,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val searchExcluded = stringSetPreferencesKey("search_excluded")
         val dualPane = booleanPreferencesKey("dual_pane")
         val startFolder = stringPreferencesKey("start_folder")
+        val navHaptics = booleanPreferencesKey("nav_haptics")
         val builtInViewer = booleanPreferencesKey("builtin_viewer")
         val textEditor = booleanPreferencesKey("text_editor")
         val textWrap = booleanPreferencesKey("text_wrap")
@@ -157,6 +171,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val defaultApps = stringPreferencesKey("default_apps")
         val categoryOrder = stringPreferencesKey("category_order")
         val customCategories = stringPreferencesKey("custom_categories")
+        val logsCategoryOffered = booleanPreferencesKey("logs_category_offered")
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -192,6 +207,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         rootEnabled = this[K.root] ?: false,
         rootCardHidden = this[K.rootCardHidden] ?: false,
         storageCardStyle = this[K.storageCardStyle]?.let { runCatching { StorageCardStyle.valueOf(it) }.getOrNull() } ?: StorageCardStyle.Wavy,
+        categoryView = this[K.categoryView]?.let { runCatching { CategoryViewStyle.valueOf(it) }.getOrNull() } ?: CategoryViewStyle.FoldersOnTop,
         linkedManager = this[K.linkedManager]?.takeIf { it.isNotBlank() },
         searchIndex = this[K.searchIndex] ?: false,
         searchIndexPrompted = this[K.searchIndexPrompted] ?: false,
@@ -202,6 +218,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
             .sortedWith(compareBy({ it.path.lowercase() }, { it.fsId })),
         dualPane = this[K.dualPane] ?: true,
         startFolder = this[K.startFolder]?.let(SearchExclusions::decode),
+        navHaptics = this[K.navHaptics] ?: true,
         loaded = true,
         builtInViewer = this[K.builtInViewer] ?: true,
         textEditor = this[K.textEditor] ?: true,
@@ -237,6 +254,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     fun setRootEnabled(v: Boolean) = set { it[K.root] = v }
     fun setRootCardHidden(v: Boolean) = set { it[K.rootCardHidden] = v }
     fun setStorageCardStyle(v: StorageCardStyle) = set { it[K.storageCardStyle] = v.name }
+    fun setCategoryView(v: CategoryViewStyle) = set { it[K.categoryView] = v.name }
     fun setSearchIndex(on: Boolean) = set { it[K.searchIndex] = on; it[K.searchIndexPrompted] = true }
     fun dismissIndexPrompt() = set { it[K.searchIndexPrompted] = true }
     /** Index off and the opt-in question unanswered, as on a fresh install. */
@@ -247,6 +265,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         if (left.isEmpty()) p.remove(K.searchIndexNetwork) else p[K.searchIndexNetwork] = left
     }
     fun setDualPane(v: Boolean) = set { it[K.dualPane] = v }
+    fun setNavHaptics(v: Boolean) = set { it[K.navHaptics] = v }
     fun setStartFolder(loc: FsLocation?) = set { if (loc == null) it.remove(K.startFolder) else it[K.startFolder] = SearchExclusions.encode(loc) }
     fun setBuiltInViewer(v: Boolean) = set { it[K.builtInViewer] = v }
     fun setTextEditor(v: Boolean) = set { it[K.textEditor] = v }
@@ -296,6 +315,14 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val left = p.customCategories().filterNot { it.id == id }
         if (left.isEmpty()) p.remove(K.customCategories) else p[K.customCategories] = json.encodeToString(customListSerializer, left)
         p.categoryOrder()?.let { order -> p[K.categoryOrder] = (order - CategoryRef.keyOf(id)).joinToString("\n") }
+    }
+
+    /** Once: adds Logs to a Home order saved before it existed. Removing it later sticks. */
+    fun offerLogsCategory() = set { p ->
+        if (p[K.logsCategoryOffered] == true) return@set
+        p[K.logsCategoryOffered] = true
+        p.categoryOrder()?.takeIf { it.isNotEmpty() && Category.Logs.name !in it }
+            ?.let { p[K.categoryOrder] = (it + Category.Logs.name).joinToString("\n") }
     }
 
     /** Home shows the default categories in their usual order again. Custom ones are kept, off Home. */

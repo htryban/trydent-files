@@ -54,6 +54,10 @@ sealed interface Route {
     @Serializable data object ModuleZips : Route
     /** What takes up the storage, as a treemap. */
     @Serializable data object StorageMap : Route
+    /** Apps that keep log files in their own storage (root). */
+    @Serializable data object AppLogs : Route
+    /** The log files of one app, by package name. */
+    @Serializable data class AppLogFiles(val pkg: String) : Route
 }
 
 /** Asks the screen of [item]'s folder, in [pane], to scroll to the item and flash it. */
@@ -245,7 +249,7 @@ class Navigator(private val state: NavState, val pane: Int) {
     }
 }
 
-/** Debug hook: "tab:<Tab>", "browse:<fsId>:<path>", "text:<fsId>:<path>", "category:<Category>", "modules", "lsposed", "apks", "apk:<path>", "modzips", "modzip:<path>", "storagemap", "pdf:<fsId>:<path>", "search", "settings:<section>", "exclusions", "pane:<0|1>", "back". */
+/** Debug hook: "tab:<Tab>", "browse:<fsId>:<path>", "text:<fsId>:<path>", "category:<Category>", "modules", "lsposed", "apks", "apk:<path>", "modzips", "modzip:<path>", "storagemap", "applogs", "applogs:<pkg>", "pdf:<fsId>:<path>", "search", "settings:<section>", "exclusions", "pane:<0|1>", "back". */
 fun Navigator.debugCommand(cmd: String, state: NavState) {
     val (verb, arg) = cmd.substringBefore(':') to cmd.substringAfter(':', "")
     when (verb) {
@@ -269,6 +273,10 @@ fun Navigator.debugCommand(cmd: String, state: NavState) {
         "modzips" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.ModuleZips) }
         "modzip" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.ModuleZipVersions(FsLocation(LocalFileSystem.ID, arg))) }
         "storagemap" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.StorageMap) }
+        "applogs" -> {
+            if (tab != Tab.Browse) selectTab(Tab.Browse)
+            push(if (arg.isEmpty()) Route.AppLogs else Route.AppLogFiles(arg))
+        }
         "search" -> search()
         "settings" -> openSettings(arg)
         "exclusions" -> { openSettings("search"); push(Route.SearchExclusions) }

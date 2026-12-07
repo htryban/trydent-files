@@ -2,6 +2,7 @@ package com.trydent.files.ui.root
 
 import androidx.compose.foundation.clickable
 import com.trydent.files.ui.components.AppBottomSheet
+import com.trydent.files.ui.components.TipIconButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -171,7 +172,7 @@ private fun LinkManagerSheet(openAfter: Boolean, onDismiss: () -> Unit) {
                     placeholder = { Text("e.g. com.example.manager") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     trailingIcon = {
-                        if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, "Clear") }
+                        if (query.isNotEmpty()) TipIconButton(Icons.Rounded.Close, "Clear", onClick = { query = "" })
                     },
                     supportingText = when {
                         q.isEmpty() -> null

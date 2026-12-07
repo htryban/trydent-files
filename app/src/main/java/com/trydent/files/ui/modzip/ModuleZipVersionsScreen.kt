@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.trydent.files.LocalAppContainer
+import com.trydent.files.ui.components.TipIconButton
 import com.trydent.files.core.modzip.ModuleRelation
 import com.trydent.files.core.modzip.ModuleZip
 import com.trydent.files.core.modzip.ModuleZipGroup
@@ -123,12 +124,12 @@ fun ModuleZipVersionsScreen(location: FsLocation) {
             Column {
                 LargeTopAppBar(
                     title = { Text("Module versions") },
-                    navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+                    navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
                     actions = {
-                        IconButton(onClick = {
+                        TipIconButton(Icons.Rounded.Refresh, "Scan again", onClick = {
                             c.moduleZips.refresh(force = true)
                             if (state.installedKnown) scope.launch { c.modules.refresh() }
-                        }) { Icon(Icons.Rounded.Refresh, "Scan again") }
+                        })
                     },
                     scrollBehavior = scroll,
                     colors = TopAppBarDefaults.topAppBarColors(

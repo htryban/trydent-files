@@ -61,7 +61,6 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -120,6 +119,7 @@ import com.trydent.files.core.text.TextFiles
 import com.trydent.files.ui.heldWhileSliding
 import com.trydent.files.ui.network.rememberDriveSignIn
 import com.trydent.files.ui.components.EmptyState
+import com.trydent.files.ui.components.TipIconButton
 import com.trydent.files.core.search.SearchExclusions
 import com.trydent.files.ui.components.Pill
 import com.trydent.files.ui.components.SortChip
@@ -314,8 +314,14 @@ fun BrowserScreen(location: FsLocation) {
     val signInToDrive = rememberDriveSignIn { vm.load() }
     var editingConnection by remember { mutableStateOf<String?>(null) }
     var newDialog by remember { mutableStateOf<Boolean?>(null) } // true = folder, false = file
+    var newForClip by remember { mutableStateOf(false) } // the folder is for what's on the clipboard: open it
     var addOpen by remember { mutableStateOf(false) }
     var clipOpen by remember { mutableStateOf(false) }
+    // Arrived in a folder just made from the clipboard card: put the card back up.
+    val clipCardAt = ClipCardAt.location
+    LaunchedEffect(clipCardAt, location) {
+        if (clipCardAt == location) { ClipCardAt.location = null; if (clip != null) clipOpen = true }
+    }
     var menu by remember { mutableStateOf(false) }
     val selecting = state.selection.isNotEmpty()
     val isRootFs = location.fsId == RootFileSystem.ID
@@ -337,6 +343,7 @@ fun BrowserScreen(location: FsLocation) {
             addOpen = addOpen, onAddOpen = { addOpen = it },
             clipOpen = clipOpen, onClipOpen = { clipOpen = it },
             onNewFolder = { newDialog = true }, onNewFile = { newDialog = false },
+            onNewFolderForClip = { newForClip = true; newDialog = true },
         )
     }
     val latestFab = rememberUpdatedState(fab)
@@ -366,18 +373,16 @@ fun BrowserScreen(location: FsLocation) {
             if (selecting) {
                 TopAppBar(
                     navigationIcon = {
-                        IconButton(onClick = vm::clearSelection) { Icon(Icons.Rounded.Close, "Clear selection") }
+                        TipIconButton(Icons.Rounded.Close, "Clear selection", onClick = vm::clearSelection)
                     },
                     title = { Text("${state.selection.size} selected") },
                     actions = {
-                        IconButton(onClick = { c.ops.copy(vm.selected()); vm.clearSelection() }) { Icon(Icons.Rounded.FileCopy, "Copy") }
-                        IconButton(onClick = { c.ops.cut(vm.selected()); vm.clearSelection() }) { Icon(Icons.Rounded.ContentCut, "Cut") }
-                        IconButton(onClick = {
+                        TipIconButton(Icons.Rounded.FileCopy, "Copy", onClick = { c.ops.copy(vm.selected()); vm.clearSelection() })
+                        TipIconButton(Icons.Rounded.ContentCut, "Cut", onClick = { c.ops.cut(vm.selected()); vm.clearSelection() })
+                        TipIconButton(Icons.Rounded.Share, "Share", onClick = {
                             val items = vm.selected(); scope.launch { shareItems(context, c, items) }
-                        }) { Icon(Icons.Rounded.Share, "Share") }
-                        IconButton(onClick = { actions.delete = vm.selected(); vm.clearSelection() }) {
-                            Icon(Icons.Rounded.Delete, "Delete")
-                        }
+                        })
+                        TipIconButton(Icons.Rounded.Delete, "Delete", onClick = { actions.delete = vm.selected(); vm.clearSelection() })
                         SelectionMenu(
                             selected = vm::selected, actions = actions, groupName = title, destination = location,
                             downloads = null, onSelectAll = vm::selectAll, onClear = vm::clearSelection,
@@ -389,7 +394,7 @@ fun BrowserScreen(location: FsLocation) {
                 TopAppBar(
                     scrollBehavior = scroll,
                     navigationIcon = {
-                        IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                        TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() })
                     },
                     title = {
                         Column {
@@ -405,17 +410,12 @@ fun BrowserScreen(location: FsLocation) {
                         }
                     },
                     actions = {
-                        IconButton(onClick = { nav.search() }) { Icon(Icons.Rounded.Search, "Search in this folder") }
-                        IconButton(onClick = {
+                        TipIconButton(Icons.Rounded.Search, "Search in this folder", onClick = { nav.search() })
+                        TipIconButton(if (settings.viewMode == ViewMode.List) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.ViewList, "Change view", onClick = {
                             c.settings.setViewMode(if (settings.viewMode == ViewMode.List) ViewMode.Grid else ViewMode.List)
-                        }) {
-                            Icon(
-                                if (settings.viewMode == ViewMode.List) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.ViewList,
-                                "Change view",
-                            )
-                        }
+                        })
                         Box {
-                            IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "More") }
+                            TipIconButton(Icons.Rounded.MoreVert, "More", onClick = { menu = true })
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 DropdownMenuItem(
                                     text = { Text(if (settings.showHidden) "Hide hidden files" else "Show hidden files") },
@@ -622,8 +622,14 @@ fun BrowserScreen(location: FsLocation) {
             initial = "New folder",
             confirm = "Create",
             taken = taken,
-            onDismiss = { newDialog = null },
-        ) { name -> newDialog = null; vm.create(name, true, nav::reveal) }
+            onDismiss = { newDialog = null; newForClip = false },
+        ) { name ->
+            newDialog = null
+            if (newForClip) {
+                newForClip = false
+                vm.create(name, true) { ClipCardAt.location = it; nav.browse(it) }
+            } else vm.create(name, true, nav::reveal)
+        }
         else NewFileDialog(taken = taken, onDismiss = { newDialog = null }) { name ->
             newDialog = null
             val item = FileItem(location.child(name), isDirectory = false, size = 0, lastModified = 0)

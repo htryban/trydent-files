@@ -4,6 +4,8 @@ package com.trydent.files.core.text
 enum class Tok {
     Keyword, Type, Function, Str, Number, Comment, Variable, Key, Tag, Meta,
     Heading, Bold, Italic, Code, Link, Quote, Added, Removed, Error, Warning,
+    /** Log levels (verbose to fatal), a dimmed message, a dimmed address, and a crash headline (bold error). */
+    LogVerbose, LogDebug, LogInfo, LogWarn, LogError, LogFatal, LogDim, LogAddr, LogCrash,
 }
 
 fun interface TokenSink {
@@ -440,34 +442,764 @@ private object DiffSyntax : Lang("Diff") {
     }
 }
 
-/** Logs: the time stamp dims, error and warning lines stand out (logcat and the usual words). */
+/**
+ * Emits one line's tokens in order, tinting the gaps between them with [base] (the message of an error line).
+ * Tokens of one kind that touch, or are only spaces apart, go out as one: an editor pays for every span on
+ * every key (a stamp, pid and tid are one dim run, not three).
+ */
+private class LineOut(private val text: CharSequence, private val sink: TokenSink) {
+    var pos = 0
+    var base: Tok? = null
+    private var ps = 0
+    private var pe = 0
+    private var pt: Tok? = null
+
+    fun begin(p: Int) { pos = p; base = null }
+
+    fun put(s: Int, e: Int, t: Tok) {
+        val st = if (s < pos) pos else s
+        if (st >= e) return
+        val b = base
+        if (b != null && st > pos) emit(pos, st, b)
+        emit(st, e, t)
+        pos = e
+    }
+
+    fun end(e: Int) {
+        val b = base
+        if (b != null && e > pos) emit(pos, e, b)
+        if (e > pos) pos = e
+    }
+
+    private fun emit(s: Int, e: Int, t: Tok) {
+        val p = pt
+        if (p == t && s >= pe && spaces(pe, s)) { pe = e; return }
+        if (p != null) sink.emit(ps, pe, p)
+        ps = s; pe = e; pt = t
+    }
+
+    private fun spaces(a: Int, b: Int): Boolean {
+        if (b - a > 8) return false
+        for (i in a until b) if (text[i] != ' ') return false
+        return true
+    }
+
+    /** Sends the last held token. */
+    fun flush() {
+        val p = pt ?: return
+        sink.emit(ps, pe, p)
+        pt = null
+    }
+}
+
+/**
+ * Logs: logcat (threadtime and brief), LSPosed, kernel and kmsg lines get a bold level, a tag, dimmed
+ * stamps and a tinted message; tombstones, ANR traces, dropbox entries and Java stack traces get their
+ * frames, registers and headers colored. Hand-written scanning, one linear pass per line.
+ */
 private object LogSyntax : Lang("Log") {
-    private val stamp = Regex("""^(\d{2,4}[-/.]\d{2}[-/.]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?Z?|\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?|\[\s*\d+\.\d+]|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?)""")
-    private val logcat = Regex("""^(?:\S+\s+\S+\s+\d+\s+\d+\s+([VDIWEF])\s|([VDIWEF])/)""")
-    private val error = Regex("""\b(ERROR|FATAL|FAILED|FAILURE|SEVERE|CRITICAL|Exception|Error|panic)\b""")
-    private val warning = Regex("""\b(WARN|WARNING|Warning|DEPRECATED)\b""")
+    private const val V = 0
+    private const val D = 1
+    private const val I = 2
+    private const val W = 3
+    private const val E = 4
+    private const val F = 5
+    private const val MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec"
 
     override fun tokenize(s: CharSequence, from: Int, to: Int, out: TokenSink) {
+        val o = LineOut(s, out)
         var ls = from
         while (ls < to) {
             val le = s.lineEnd(ls, to)
-            if (le > ls) {
-                val line = s.subSequence(ls, le)
-                var body = ls
-                stamp.find(line)?.let { out.emit(ls, ls + it.range.last + 1, Tok.Comment); body = ls + it.range.last + 1 }
-                val level = logcat.find(line)?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
-                val tok = when {
-                    level == "E" || level == "F" -> Tok.Error
-                    level == "W" -> Tok.Warning
-                    level != null -> null
-                    error.containsMatchIn(line) -> Tok.Error
-                    warning.containsMatchIn(line) -> Tok.Warning
-                    else -> null
-                }
-                if (tok != null && body < le) out.emit(body, le, tok)
-            }
+            val end = if (le > ls && s[le - 1] == '\r') le - 1 else le
+            if (end > ls) line(s, ls, end, o)
             ls = le + 1
         }
+        o.flush()
+    }
+
+    /** True when the start of a file ([text]) looks like a log or a crash dump. */
+    fun sniff(text: CharSequence): Boolean {
+        val end = minOf(text.length, 16_384)
+        var i = 0
+        var total = 0
+        var hits = 0
+        var process = false
+        var build = false
+        while (i < end && total < 40) {
+            val le = text.lineEnd(i, end)
+            var t = i
+            while (t < le && (text[t] == ' ' || text[t] == '\t' || text[t] == '\r')) t++
+            if (t < le) {
+                total++
+                if (text.startsWith("*** *** ***", t) || text.startsWith("----- pid ", t)) return true
+                if (t == i) {
+                    if (text.startsWith("Process: ", t)) process = true
+                    if (text.startsWith("Build: ", t) || text.startsWith("PID: ", t) || text.startsWith("Flags: ", t)) build = true
+                    if (process && build) return true
+                }
+                if (looksLogLine(text, t, le)) hits++
+            }
+            i = le + 1
+        }
+        return total >= 2 && hits * 10 >= total * 6
+    }
+
+    private fun looksLogLine(s: CharSequence, t: Int, le: Int): Boolean {
+        val c = s[t]
+        if (c == '<') return kernelPrio(s, t, le) >= 0
+        if (c == '[') {
+            if (kmsgEnd(s, t, le) > 0) return true
+            var p = t + 1
+            while (p < le && s[p] == ' ') p++
+            if (p < le && s[p].isDigit()) return stampEnd(s, p, le) > 0
+            return p == t + 1 && p < le && s[p].isLetter() && indexOf(s, "]: [", p, minOf(le, p + 100)) > 0
+        }
+        if (c.isDigit() || c.isUpperCase()) {
+            if (stampEnd(s, t, le) > 0) return true
+            if (wordLevel(s, t, le) >= 0) return true
+        }
+        if (levelOf(c) >= 0 && t + 1 < le && s[t + 1] == '/') {
+            var e = t + 2
+            while (e < le && e - t < 60 && s[e] != '(' && s[e] != ':' && s[e] != ' ') e++
+            return e < le && s[e] == '(' && e + 1 < le && s[e + 1].let { it == ' ' || it.isDigit() }
+        }
+        if (s.startsWith("at ", t)) return s[le - 1] == ')' && indexOf(s, "(", t, le) > 0
+        if (s.startsWith("Caused by: ", t)) return true
+        if (s.startsWith("... ", t)) return eq(s, le - 4, le, "more")
+        if (c == '#') return s.startsWith(" pc ", t + 3)
+        return s.startsWith("native: #", t)
+    }
+
+    // ---- small helpers ----
+
+    private fun levelOf(c: Char): Int = when (c) {
+        'V' -> V; 'D' -> D; 'I' -> I; 'W' -> W; 'E' -> E; 'F', 'A' -> F
+        else -> -1
+    }
+
+    private fun levelTok(l: Int): Tok = when (l) {
+        V -> Tok.LogVerbose; D -> Tok.LogDebug; I -> Tok.LogInfo; W -> Tok.LogWarn; E -> Tok.LogError
+        else -> Tok.LogFatal
+    }
+
+    /** What an unmarked message of this level is tinted with. */
+    private fun msgBase(l: Int): Tok? = when (l) {
+        V -> Tok.Comment; D -> Tok.LogDim; W -> Tok.Warning; E, F -> Tok.Error
+        else -> null
+    }
+
+    private fun digitsAt(s: CharSequence, p: Int, le: Int): Int {
+        var j = p
+        while (j < le && s[j] in '0'..'9') j++
+        return j - p
+    }
+
+    private fun isHex(c: Char) = c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'
+
+    private fun hexEnd(s: CharSequence, p: Int, le: Int): Int {
+        var j = p
+        while (j < le && isHex(s[j])) j++
+        return j
+    }
+
+    private fun eq(s: CharSequence, a: Int, b: Int, w: String): Boolean {
+        if (a < 0 || b - a != w.length) return false
+        for (k in w.indices) if (s[a + k] != w[k]) return false
+        return true
+    }
+
+    private fun indexOf(s: CharSequence, w: String, from: Int, to: Int): Int {
+        var i = from
+        while (i + w.length <= to) {
+            if (s[i] == w[0] && s.startsWith(w, i)) return i
+            i++
+        }
+        return -1
+    }
+
+    private fun skipSpaces(s: CharSequence, p: Int, le: Int): Int {
+        var j = p
+        while (j < le && s[j] == ' ') j++
+        return j
+    }
+
+    /** A level word (ERROR, WARN, INFO...) at [p]: its length shl 4 or its level, else -1. */
+    private fun wordLevel(s: CharSequence, p: Int, le: Int): Int {
+        var j = p
+        while (j < le && j - p < 9 && s[j] in 'A'..'Z') j++
+        val n = j - p
+        if (n < 3 || (j < le && (s[j].isLetterOrDigit() || s[j] == '_'))) return -1
+        val l = when {
+            eq(s, p, j, "ERROR") || eq(s, p, j, "ERR") || eq(s, p, j, "SEVERE") || eq(s, p, j, "CRITICAL") -> E
+            eq(s, p, j, "FATAL") -> F
+            eq(s, p, j, "WARN") || eq(s, p, j, "WARNING") -> W
+            eq(s, p, j, "INFO") || eq(s, p, j, "NOTICE") -> I
+            eq(s, p, j, "DEBUG") -> D
+            eq(s, p, j, "TRACE") || eq(s, p, j, "VERBOSE") -> V
+            else -> return -1
+        }
+        return (n shl 4) or l
+    }
+
+    /** End of a time hh:mm:ss[.fff][Z] at [p], or -1. */
+    private fun timeEnd(s: CharSequence, p: Int, le: Int): Int {
+        if (digitsAt(s, p, le) != 2 || p + 2 >= le || s[p + 2] != ':') return -1
+        if (digitsAt(s, p + 3, le) != 2 || p + 5 >= le || s[p + 5] != ':') return -1
+        if (digitsAt(s, p + 6, le) != 2) return -1
+        var e = p + 8
+        if (e + 1 < le && (s[e] == '.' || s[e] == ',') && s[e + 1] in '0'..'9') {
+            e++
+            while (e < le && s[e] in '0'..'9') e++
+        }
+        if (e < le && s[e] == 'Z') e++
+        return e
+    }
+
+    /** End of a time stamp (logcat, ISO, syslog, plain time) at [p], or -1. */
+    private fun stampEnd(s: CharSequence, p: Int, le: Int): Int {
+        val d = digitsAt(s, p, le)
+        if (d == 0) {
+            if (s[p] !in 'A'..'Z' || p + 7 >= le) return -1
+            var m = 0
+            while (m < MONTHS.length && !(s[p] == MONTHS[m] && s[p + 1] == MONTHS[m + 1] && s[p + 2] == MONTHS[m + 2])) m += 3
+            if (m >= MONTHS.length || s[p + 3] != ' ') return -1
+            val q = skipSpaces(s, p + 3, le)
+            val dd = digitsAt(s, q, le)
+            if (dd !in 1..2 || q + dd >= le || s[q + dd] != ' ') return -1
+            return timeEnd(s, q + dd + 1, le)
+        }
+        if (d == 2 && p + 2 < le && s[p + 2] == ':') return timeEnd(s, p, le)
+        if (d != 2 && d != 4) return -1
+        var q = p + d
+        if (q >= le) return -1
+        val sep = s[q]
+        if (sep != '-' && sep != '/' && sep != '.') return -1
+        if (digitsAt(s, q + 1, le) != 2) return -1
+        q += 3
+        if (q < le && s[q] == sep) {
+            if (digitsAt(s, q + 1, le) != 2) return -1
+            q += 3
+        } else if (d != 2) return -1
+        if (q >= le || (s[q] != ' ' && s[q] != 'T')) return -1
+        return timeEnd(s, q + 1, le)
+    }
+
+    /** The priority of a kernel `<n>` prefix as a level, or -1. */
+    private fun kernelPrio(s: CharSequence, t: Int, le: Int): Int {
+        val d = digitsAt(s, t + 1, le)
+        if (d !in 1..2 || t + 1 + d >= le || s[t + 1 + d] != '>') return -1
+        val n = if (d == 1) s[t + 1] - '0' else (s[t + 1] - '0') * 10 + (s[t + 2] - '0')
+        return when {
+            n <= 2 -> F
+            n == 3 -> E
+            n == 4 -> W
+            n <= 6 -> I
+            else -> D
+        }
+    }
+
+    /** End of a kmsg `[   2.047120]` stamp at [t], or -1. */
+    private fun kmsgEnd(s: CharSequence, t: Int, le: Int): Int {
+        var p = skipSpaces(s, t + 1, le)
+        val d = digitsAt(s, p, le)
+        if (d == 0 || p + d >= le || s[p + d] != '.') return -1
+        p += d + 1
+        val f = digitsAt(s, p, le)
+        if (f == 0 || p + f >= le || s[p + f] != ']') return -1
+        return p + f + 1
+    }
+
+    // ---- lines ----
+
+    private fun line(s: CharSequence, ls: Int, le: Int, o: LineOut) {
+        o.begin(ls)
+        var t = ls
+        while (t < le && (s[t] == ' ' || s[t] == '\t')) t++
+        if (t >= le) return
+        val c = s[t]
+        val indented = t > ls
+        if (!indented) {
+            if (c == '<' && kernel(s, t, le, o)) return
+            if (c == '[' && bracket(s, t, le, o)) return
+        }
+        if (c.isDigit() || c in 'A'..'Z') {
+            val se = stampEnd(s, t, le)
+            if (se > 0) { stamped(s, t, se, le, o); return }
+        }
+        if (!indented && levelOf(c) >= 0 && t + 1 < le && s[t + 1] == '/' && brief(s, t, le, o)) return
+        if (crash(s, t, le, o, indented)) return
+        val wl = if (c in 'A'..'Z') wordLevel(s, t, le) else -1
+        if (wl >= 0) {
+            val n = wl shr 4
+            val l = wl and 15
+            o.put(t, t + n, levelTok(l))
+            message(s, t + n, le, o, l)
+            return
+        }
+        message(s, t, le, o, -1)
+    }
+
+    /** The message part of a line: tinted by [level], or by the error and warning words when it is -1. */
+    private fun message(s: CharSequence, from: Int, le: Int, o: LineOut, level: Int, colonKeys: Boolean = false) {
+        if (from >= le) return
+        if (o.pos < from) o.pos = from
+        o.base = if (level >= 0) msgBase(level) else severity(s, from, le)
+        body(s, from, le, o, colonKeys)
+        o.end(le)
+    }
+
+    private fun severity(s: CharSequence, from: Int, le: Int): Tok? {
+        var warn = false
+        var i = from
+        while (i < le) {
+            if (!s[i].isLetter()) { i++; continue }
+            var j = i + 1
+            while (j < le && (s[j].isLetterOrDigit() || s[j] == '_')) j++
+            val n = j - i
+            if (n in 4..8) {
+                if (eq(s, i, j, "ERROR") || eq(s, i, j, "FATAL") || eq(s, i, j, "FAILED") || eq(s, i, j, "FAILURE") ||
+                    eq(s, i, j, "SEVERE") || eq(s, i, j, "CRITICAL") || eq(s, i, j, "Exception") || eq(s, i, j, "Error") ||
+                    eq(s, i, j, "panic")
+                ) return Tok.Error
+                if (eq(s, i, j, "WARN") || eq(s, i, j, "WARNING") || eq(s, i, j, "Warning") || eq(s, i, j, "DEPRECATED")) warn = true
+            }
+            i = j
+        }
+        return if (warn) Tok.Warning else null
+    }
+
+    /** `tag: message`, the tag being what comes before the first ": " (at most 40 characters in). */
+    private fun tagAndMessage(s: CharSequence, q: Int, le: Int, o: LineOut, level: Int) {
+        var e = q
+        while (e < le && e - q < 40 && !(s[e] == ':' && (e + 1 >= le || s[e + 1] == ' '))) e++
+        if (e < le && e > q && s[e] == ':' && e - q < 40) {
+            o.put(q, e, Tok.Key)
+            o.put(e, e + 1, Tok.Comment)
+            message(s, e + 1, le, o, level)
+        } else message(s, q, le, o, level)
+    }
+
+    private fun kernel(s: CharSequence, t: Int, le: Int, o: LineOut): Boolean {
+        val l = kernelPrio(s, t, le)
+        if (l < 0) return false
+        var q = s.indexOf('>', t)
+        // Nearly every kernel line is <6> or <7>: those stay dim so warnings and errors stand out.
+        o.put(t, q + 1, if (l >= W) levelTok(l) else Tok.Comment)
+        q++
+        if (q < le && s[q] == '[') {
+            var e = q + 1
+            while (e < le && e - q < 24 && s[e] != ']') e++
+            if (e < le && s[e] == ']') { o.put(q, e + 1, Tok.Comment); q = e + 1 }
+        }
+        tagAndMessage(s, skipSpaces(s, q, le), le, o, l)
+        return true
+    }
+
+    private fun bracket(s: CharSequence, t: Int, le: Int, o: LineOut): Boolean {
+        val ke = kmsgEnd(s, t, le)
+        if (ke > 0) {
+            o.put(t, ke, Tok.Comment)
+            tagAndMessage(s, skipSpaces(s, ke, le), le, o, -1)
+            return true
+        }
+        val p = skipSpaces(s, t + 1, le)
+        if (p >= le) return false
+        if (s[p].isDigit()) {
+            // LSPosed: [ 2026-12-06T01:21:43.281  uid:  pid:  tid I/tag ] message
+            val se = stampEnd(s, p, le)
+            if (se < 0) return false
+            var k = se
+            while (k < le && k - se < 80 && s[k] != ']' && !(s[k] == '/' && s[k - 1] in "VDIWEFA" && s[k - 2] == ' ')) k++
+            if (k >= le || s[k] != '/') return false
+            var close = k + 1
+            while (close < le && close - k < 160 && s[close] != ']') close++
+            if (close >= le || s[close] != ']') return false
+            val l = levelOf(s[k - 1])
+            o.put(t, k - 1, Tok.Comment)
+            o.put(k - 1, k, levelTok(l))
+            o.put(k, k + 1, Tok.Comment)
+            var te = close
+            while (te > k + 1 && s[te - 1] == ' ') te--
+            o.put(k + 1, te, Tok.Key)
+            o.put(te, close + 1, Tok.Comment)
+            message(s, close + 1, le, o, l)
+            return true
+        }
+        if (p == t + 1 && s[p].isLetter()) {
+            // getprop: [ro.build.id]: [W3WBS36]
+            val kc = indexOf(s, "]: [", p, minOf(le, p + 100))
+            if (kc < 0) return false
+            val ve = if (s[le - 1] == ']') le - 1 else le
+            o.put(t, t + 1, Tok.Comment)
+            o.put(t + 1, kc, Tok.Key)
+            o.put(kc, kc + 4, Tok.Comment)
+            o.put(kc + 4, ve, Tok.Str)
+            o.put(ve, le, Tok.Comment)
+            return true
+        }
+        return false
+    }
+
+    /** Logcat brief: `W/Tag( 123): message`. */
+    private fun brief(s: CharSequence, t: Int, le: Int, o: LineOut): Boolean {
+        var e = t + 2
+        while (e < le && e - t < 62 && s[e] != '(' && s[e] != ':') e++
+        if (e >= le || e == t + 2) return false
+        val l = levelOf(s[t])
+        if (s[e] == '(') {
+            var close = e + 1
+            while (close < le && close - e < 14 && s[close] != ')') close++
+            if (close >= le || s[close] != ')' || close + 1 >= le || s[close + 1] != ':') return false
+            o.put(t, t + 1, levelTok(l))
+            o.put(t + 1, t + 2, Tok.Comment)
+            o.put(t + 2, e, Tok.Key)
+            o.put(e, close + 2, Tok.Comment)
+            message(s, close + 2, le, o, l)
+        } else {
+            if (e + 1 < le && s[e + 1] != ' ') return false
+            o.put(t, t + 1, levelTok(l))
+            o.put(t + 1, t + 2, Tok.Comment)
+            o.put(t + 2, e, Tok.Key)
+            o.put(e, e + 1, Tok.Comment)
+            message(s, e + 1, le, o, l)
+        }
+        return true
+    }
+
+    /** A line that starts with a time stamp: logcat threadtime, or ISO with a level word, or just the message. */
+    private fun stamped(s: CharSequence, t: Int, se: Int, le: Int, o: LineOut) {
+        o.put(t, se, Tok.Comment)
+        val j = skipSpaces(s, se, le)
+        var p = j
+        var cols = 0
+        while (true) {
+            val d = digitsAt(s, p, le)
+            if (d == 0 || p + d >= le || s[p + d] != ' ') break
+            cols++
+            p = skipSpaces(s, p + d, le)
+        }
+        if (cols >= 2 && p + 1 < le && levelOf(s[p]) >= 0 && s[p + 1] == ' ') {
+            val l = levelOf(s[p])
+            o.put(j, p, Tok.Comment)
+            o.put(p, p + 1, levelTok(l))
+            tagAndMessage(s, skipSpaces(s, p + 2, le), le, o, l)
+            return
+        }
+        var w = j
+        if (w < le && s[w] == '[') w++
+        val wl = if (w < le) wordLevel(s, w, le) else -1
+        if (wl >= 0) {
+            val n = wl shr 4
+            val l = wl and 15
+            o.put(j, w, Tok.Comment)
+            o.put(w, w + n, levelTok(l))
+            var m = w + n
+            if (m < le && s[m] == ']') { o.put(m, m + 1, Tok.Comment); m++ }
+            message(s, m, le, o, l)
+            return
+        }
+        message(s, j, le, o, -1)
+    }
+
+    // ---- crash dumps ----
+
+    private fun isExceptionName(s: CharSequence, a: Int, b: Int): Boolean {
+        var ls = a
+        var dots = false
+        for (k in a until b) if (s[k] == '.') { ls = k + 1; dots = true }
+        if (ls >= b || !s[ls].isUpperCase()) return false
+        val n = b - ls
+        val ends = (n > 9 && eq(s, b - 9, b, "Exception")) || (n > 5 && eq(s, b - 5, b, "Error")) ||
+            (n >= 9 && eq(s, b - 9, b, "Throwable"))
+        return ends && (dots || n >= 11)
+    }
+
+    /** `pkg.SomeException: message` at [t]; true when it was one. */
+    private fun exceptionLine(s: CharSequence, t: Int, le: Int, o: LineOut): Boolean {
+        var e = t
+        while (e < le && (s[e].isLetterOrDigit() || s[e] == '_' || s[e] == '.' || s[e] == '$')) e++
+        if (e == t || !isExceptionName(s, t, e) || (e < le && s[e] != ':' && s[e] != ' ')) return false
+        o.put(t, e, Tok.LogCrash)
+        message(s, e, le, o, E)
+        return true
+    }
+
+    /** End of the `Key` of a `Key: value` header line, or -1. */
+    private fun keyEnd(s: CharSequence, t: Int, le: Int): Int {
+        var k = t
+        var spaces = 0
+        while (k < le && k - t < 40) {
+            val d = s[k]
+            if (d == ':') break
+            if (d == ' ') spaces++
+            else if (!(d.isLetterOrDigit() || d == '_' || d == '-' || d == '.' || d == '/' || d == '(' || d == ')')) return -1
+            k++
+        }
+        if (k >= le || k == t || s[k] != ':' || spaces > 3 || (k + 1 < le && s[k + 1] != ' ')) return -1
+        return k
+    }
+
+    private fun crash(s: CharSequence, t: Int, le: Int, o: LineOut, indented: Boolean): Boolean {
+        val c = s[t]
+        if (c == '*' && s.startsWith("***", t)) { o.put(t, le, Tok.Heading); return true }
+        if (c == '-' && s.startsWith("---", t)) { o.put(t, le, Tok.Heading); return true }
+        if (c == '"' && !indented) {
+            val q = s.indexOf('"', t + 1)
+            if (q in 0 until le && (s.startsWith(" prio=", q + 1) || s.startsWith(" sysTid=", q + 1) || s.startsWith(" daemon prio=", q + 1))) {
+                o.put(t, le, Tok.Heading)
+                return true
+            }
+        }
+        if (c == '.' && s.startsWith("... ", t) && eq(s, le - 4, le, "more")) { o.put(t, le, Tok.Comment); return true }
+        if (c == '#' || c == 'n') if (nativeFrame(s, t, le, o)) return true
+        if (c == 'a' && s.startsWith("at ", t) && javaFrame(s, t, le, o)) return true
+        if (c == 's' && s.startsWith("signal ", t) && t + 7 < le && s[t + 7].isDigit()) {
+            val q = s.indexOf(')', t)
+            val e = if (q in 0 until le) q + 1 else le
+            o.put(t, e, Tok.LogCrash)
+            message(s, e, le, o, -1)
+            return true
+        }
+        if (!indented) {
+            if (c == 'A' && s.startsWith("Abort message:", t)) {
+                o.put(t, t + 14, Tok.LogCrash)
+                message(s, t + 14, le, o, E)
+                return true
+            }
+            if ((c == 'b' && s.startsWith("backtrace:", t)) || (c == 'm' && (s.startsWith("memory map", t) || s.startsWith("memory near", t))) ||
+                (c == 's' && s.startsWith("stack:", t)) || (c == 'o' && s.startsWith("open files:", t)) ||
+                (c == 'D' && s.startsWith("DALVIK THREADS", t))
+            ) { o.put(t, le, Tok.Heading); return true }
+            if (c == 'p' && s.startsWith("pid: ", t)) { body(s, t, le, o, true); return true }
+        }
+        if (c.isLetter() && c.isLowerCase() && registers(s, t, le, o)) return true
+        if (isHex(c) && hexDump(s, t, le, o)) return true
+        if (c.isLetter() || c == '_') {
+            if (exceptionLine(s, t, le, o)) return true
+            if (c == 'C' && s.startsWith("Caused by:", t) || c == 'S' && s.startsWith("Suppressed:", t)) {
+                val colon = s.indexOf(':', t)
+                o.put(t, colon + 1, Tok.LogCrash)
+                val q = skipSpaces(s, colon + 1, le)
+                if (!exceptionLine(s, q, le, o)) message(s, colon + 1, le, o, E)
+                return true
+            }
+            if (!indented) {
+                val k = keyEnd(s, t, le)
+                if (k > 0) {
+                    o.put(t, k, Tok.Key)
+                    message(s, k + 1, le, o, I)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /** `at pkg.Class.method(File.java:12)`: the method stands out, the rest recedes. */
+    private fun javaFrame(s: CharSequence, t: Int, le: Int, o: LineOut): Boolean {
+        var paren = t + 3
+        while (paren < le && s[paren] != '(' && s[paren] != ' ') paren++
+        if (paren >= le || s[paren] != '(' || paren == t + 3) return false
+        var close = le - 1
+        while (close > paren && s[close] == ' ') close--
+        if (s[close] != ')') return false
+        var dot = paren - 1
+        while (dot >= t + 3 && s[dot] != '.') dot--
+        o.put(t, t + 2, Tok.Comment)
+        o.put(dot + 1, paren, Tok.Function)
+        o.put(paren, close + 1, Tok.Comment)
+        return true
+    }
+
+    /** `#00 pc 0006251c  /system/lib64/libc.so (fn+148) (BuildId: ...)`, also behind `native: `. */
+    private fun nativeFrame(s: CharSequence, t: Int, le: Int, o: LineOut): Boolean {
+        val pre = s.startsWith("native: ", t)
+        val h0 = if (pre) t + 8 else t
+        if (h0 >= le || s[h0] != '#') return false
+        val d = digitsAt(s, h0 + 1, le)
+        if (d == 0 || !s.startsWith(" pc ", h0 + 1 + d)) return false
+        val a = h0 + 5 + d
+        val h = hexEnd(s, a, le)
+        if (h == a) return false
+        o.put(t, a, Tok.Comment)
+        o.put(a, h, Tok.Number)
+        val q = skipSpaces(s, h, le)
+        if (q >= le) return true
+        if (s[q] == '<') { o.put(q, le, Tok.Comment); return true }
+        var pe = q
+        while (pe < le && s[pe] != ' ') pe++
+        o.put(q, pe, Tok.Str)
+        val r = skipSpaces(s, pe, le)
+        if (r >= le || s[r] != '(') return true
+        val b = indexOf(s, "(BuildId:", r, le)
+        if (b == r) { o.put(b, le, Tok.Comment); return true }
+        val limit = if (b >= 0) b else le
+        var close = limit - 1
+        while (close > r && s[close] != ')') close--
+        if (close > r) {
+            o.put(r, r + 1, Tok.Comment)
+            var k = close
+            while (k > r + 1 && s[k - 1] in '0'..'9') k--
+            val plus = if (k < close && k - 1 > r && s[k - 1] == '+') k - 1 else -1
+            o.put(r + 1, if (plus > 0) plus else close, if (s.startsWith("offset ", r + 1)) Tok.Comment else Tok.Function)
+            if (plus > 0) o.put(plus, close, Tok.Number)
+            o.put(close, close + 1, Tok.Comment)
+        }
+        if (b >= 0) o.put(b, le, Tok.Comment)
+        return true
+    }
+
+    /** Register lines: `x0  00000070082f4a60  x1  0000000000000000`. */
+    private fun registers(s: CharSequence, t: Int, le: Int, o: LineOut): Boolean {
+        var p = t
+        var any = false
+        while (p < le) {
+            var ne = p
+            while (ne < le && s[ne].isLetterOrDigit()) ne++
+            if (ne - p !in 2..4 || !s[p].isLetter()) break
+            val q = skipSpaces(s, ne, le)
+            // Two-digit registers get one space ("x10 0000..."), the others two.
+            if (q - ne < 1) break
+            val h = hexEnd(s, q, le)
+            if (h - q < 8 || (h < le && s[h] != ' ')) break
+            o.put(p, ne, Tok.Key)
+            o.put(q, h, Tok.LogAddr)
+            any = true
+            p = skipSpaces(s, h, le)
+        }
+        if (!any) return false
+        if (p < le) body(s, p, le, o, false)
+        return true
+    }
+
+    /** Memory dumps (`addr word word  ascii`) and memory map rows (`start'lo-end'hi perms ...`). */
+    private fun hexDump(s: CharSequence, t: Int, le: Int, o: LineOut): Boolean {
+        val h1 = hexEnd(s, t, le)
+        if (h1 - t < 8 || h1 - t > 16 || h1 >= le) return false
+        if (s[h1] == '\'') {
+            var e = h1
+            while (e < le && s[e] != ' ') e++
+            o.put(t, e, Tok.LogAddr)
+            body(s, e, le, o, false)
+            return true
+        }
+        if (s[h1] != ' ') return false
+        if (!hexGroup(s, skipSpaces(s, h1, le), le)) return false
+        var p = t
+        while (hexGroup(s, p, le)) {
+            val he = hexEnd(s, p, le)
+            o.put(p, he, Tok.LogAddr)
+            val q = skipSpaces(s, he, le)
+            if (q >= le) return true
+            if (q - he >= 2 && !hexGroup(s, q, le)) { o.put(q, le, Tok.Comment); return true }
+            p = q
+        }
+        if (p < le) body(s, p, le, o, false)
+        return true
+    }
+
+    private fun hexGroup(s: CharSequence, p: Int, le: Int): Boolean {
+        val h = hexEnd(s, p, le)
+        return h - p >= 8 && (h >= le || s[h] == ' ')
+    }
+
+    // ---- inside messages ----
+
+    private fun isIdentPart(c: Char) = c.isLetterOrDigit() || c == '_'
+
+    /**
+     * Numbers, hex, quoted strings, paths, URLs, key=value keys and exception names inside a message.
+     * Tokens are emitted in order; [colonKeys] also makes `word: ` a key (the tombstone `pid: 1, tid: 2` line).
+     */
+    private fun body(s: CharSequence, from: Int, le: Int, o: LineOut, colonKeys: Boolean) {
+        var i = from
+        var noDq = false
+        var noSq = false
+        while (i < le) {
+            val c = s[i]
+            val prev = if (i > from) s[i - 1] else ' '
+            if (c.isLetter() || c == '_') {
+                var j = i + 1
+                while (j < le && isIdentPart(s[j])) j++
+                if (s.startsWith("://", j) && (j - i == 4 || j - i == 5) && (eq(s, i, j, "http") || eq(s, i, j, "https"))) {
+                    var e = j + 3
+                    while (e < le && s[e] != ' ' && s[e] != ')' && s[e] != '>' && s[e] != '"' && s[e] != '\'' && s[e] != ',') e++
+                    while (e > j + 3 && (s[e - 1] == '.' || s[e - 1] == ':')) e--
+                    o.put(i, e, Tok.Link)
+                    i = e
+                    continue
+                }
+                var k = j
+                while (k + 1 < le && (s[k] == '.' || s[k] == '-' || s[k] == '$') && isIdentPart(s[k + 1])) {
+                    k++
+                    while (k < le && isIdentPart(s[k])) k++
+                }
+                if (k < le && s[k] == '=') o.put(i, k, Tok.Key)
+                else if (colonKeys && k + 1 < le && s[k] == ':' && s[k + 1] == ' ') o.put(i, k, Tok.Key)
+                else if (isExceptionName(s, i, k)) o.put(i, k, Tok.LogCrash)
+                else if (j == k && k - i >= 8 && hexEnd(s, i, le) == k) o.put(i, k, Tok.Number)
+                i = k
+            } else if (c in '0'..'9') {
+                val e = numEnd(s, i, le)
+                if (e > 0) { o.put(i, e, Tok.Number); i = e } else i = -e
+            } else if (c == '-' && i + 1 < le && s[i + 1] in '0'..'9' && (prev == ' ' || prev == '=' || prev == '(' || prev == ',')) {
+                val e = numEnd(s, i + 1, le)
+                if (e > 0) { o.put(i, e, Tok.Number); i = e } else i = -e
+            } else if (c == '"' && !noDq) {
+                var j = i + 1
+                while (j < le && s[j] != '"') j += if (s[j] == '\\') 2 else 1
+                if (j < le) { o.put(i, j + 1, Tok.Str); i = j + 1 } else { noDq = true; i++ }
+            } else if (c == '\'' && !noSq && !isIdentPart(prev)) {
+                var j = i + 1
+                while (j < le && !(s[j] == '\'' && (j + 1 >= le || !isIdentPart(s[j + 1])))) j++
+                if (j < le) { o.put(i, j + 1, Tok.Str); i = j + 1 } else { noSq = true; i++ }
+            } else if (c == '/' && i + 1 < le && (s[i + 1].isLetterOrDigit() || s[i + 1] == '_' || s[i + 1] == '.') &&
+                (prev == ' ' || prev == '(' || prev == '[' || prev == '=' || prev == ',' || prev == '"' || prev == '\'' || prev == '<' || prev == '\t')
+            ) {
+                var e = i + 1
+                while (e < le) {
+                    val d = s[e]
+                    if (d == ' ' || d == ')' || d == ']' || d == '>' || d == ',' || d == ';' || d == '"' || d == '\'' || d == '(' || d == ':' || d == '\t') break
+                    e++
+                }
+                while (e > i + 1 && s[e - 1] == '.') e--
+                o.put(i, e, Tok.Str)
+                i = e
+            } else if (c == '>' && s.startsWith(">>> ", i)) {
+                val e = indexOf(s, " <<<", i + 4, le)
+                if (e > 0) {
+                    o.put(i, i + 3, Tok.Comment)
+                    o.put(i + 4, e, Tok.Heading)
+                    o.put(e + 1, e + 4, Tok.Comment)
+                    i = e + 4
+                } else i++
+            } else i++
+        }
+    }
+
+    /**
+     * End of a number at [i]: decimal, hex (with 0x, or all hex digits), ids like `105d-1a24` and
+     * `00000000'02000000`, with a short unit (`10ms`, `8188KB`) kept. A negative result is the end of
+     * an identifier that only begins with digits (`3rdparty`), which is not a number.
+     */
+    private fun numEnd(s: CharSequence, i: Int, le: Int): Int {
+        var j = i
+        if (s[i] == '0' && i + 1 < le && (s[i + 1] == 'x' || s[i + 1] == 'X')) j = i + 2
+        while (j < le) {
+            val d = s[j]
+            if (isHex(d)) j++
+            else if ((d == '\'' || d == '.' || d == ':' || d == '-') && j + 1 < le && (s[j + 1] in '0'..'9' || (d == '\'' && isHex(s[j + 1])))) j++
+            else break
+        }
+        if (j < le && isIdentPart(s[j])) {
+            var r = j
+            while (r < le && s[r].isLetter()) r++
+            if (r - j <= 4 && (r >= le || !isIdentPart(s[r]))) return r
+            while (r < le && isIdentPart(s[r])) r++
+            return -r
+        }
+        return j
     }
 }
 
@@ -686,6 +1418,7 @@ object Languages {
                 else -> hashComments
             }
         }
+        if (LogSyntax.sniff(text)) return LogSyntax
         return null
     }
 }

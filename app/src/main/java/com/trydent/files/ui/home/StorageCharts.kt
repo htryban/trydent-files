@@ -270,13 +270,9 @@ fun StorageLegendFlow(slices: List<ChartSlice>, modifier: Modifier = Modifier) {
     }
 }
 
-/** Rough height of the Home storage card by style, for the placeholder shown while volumes load. */
-fun StorageCardStyle.placeholderHeight(): Dp = when (this) {
-    StorageCardStyle.Wavy, StorageCardStyle.Bar -> 212.dp
-    StorageCardStyle.Pie -> 302.dp
-    StorageCardStyle.Stacked -> 260.dp
-    StorageCardStyle.Grid -> 304.dp
-}
+/** Styles that show file types, read from MediaStore (StorageOverview) after the card's own numbers. */
+fun StorageCardStyle.needsBreakdown(): Boolean =
+    this == StorageCardStyle.Pie || this == StorageCardStyle.Stacked || this == StorageCardStyle.Grid
 
 private val sampleVolume = Volume("sample", "Internal storage", "/", true, false, 512L shl 30, 167L shl 30)
 private val sampleBreakdown = StorageBreakdown(

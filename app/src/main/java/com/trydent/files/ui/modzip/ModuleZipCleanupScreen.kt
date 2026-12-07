@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.trydent.files.LocalAppContainer
+import com.trydent.files.ui.components.TipIconButton
 import com.trydent.files.core.modzip.ModuleZip
 import com.trydent.files.core.modzip.ModuleZipGroup
 import com.trydent.files.core.util.Format
@@ -108,15 +109,13 @@ fun ModuleZipCleanupScreen() {
             Column {
                 LargeTopAppBar(
                     title = { Text("Module zips") },
-                    navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+                    navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
                     actions = {
-                        IconButton(onClick = ::deleteOlder, enabled = state.reclaimable.isNotEmpty()) {
-                            Icon(Icons.Rounded.DeleteSweep, "Select all older versions")
-                        }
-                        IconButton(onClick = {
+                        TipIconButton(Icons.Rounded.DeleteSweep, "Select all older versions", onClick = ::deleteOlder, enabled = state.reclaimable.isNotEmpty())
+                        TipIconButton(Icons.Rounded.Refresh, "Scan again", onClick = {
                             c.moduleZips.refresh(force = true)
                             if (state.installedKnown) scope.launch { c.modules.refresh() }
-                        }) { Icon(Icons.Rounded.Refresh, "Scan again") }
+                        })
                     },
                     scrollBehavior = scroll,
                     colors = TopAppBarDefaults.topAppBarColors(

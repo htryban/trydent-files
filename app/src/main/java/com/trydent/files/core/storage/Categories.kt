@@ -25,7 +25,9 @@ enum class Category {
     /** Screenshots folders on any volume (Pictures/Screenshots, DCIM/Screenshots). */
     Screenshots,
     /** The camera roll: photos and videos under DCIM, screenshots aside. */
-    Camera;
+    Camera,
+    /** Log files on shared storage, and (with root) the system's log folders (LogFolders). */
+    Logs;
 
     /** Shown as pictures (a grid, opened in the photo viewer) rather than as files. */
     val isGallery: Boolean get() = this == Images || this == Videos || this == Screenshots || this == Camera
@@ -33,6 +35,7 @@ enum class Category {
     val emptyText: String
         get() = when (this) {
             Camera -> "No camera photos found"
+            Logs -> "No logs found"
             else -> "No ${name.lowercase()} found"
         }
 
@@ -100,12 +103,18 @@ object CategoryFolders {
 
 /** What a category lists. Equal sources list the same files. */
 sealed interface CategorySource {
-    data class Builtin(val category: Category) : CategorySource
+    /** Part of it is only reachable as root. */
+    val needsRoot: Boolean
+
+    data class Builtin(val category: Category) : CategorySource {
+        /** Logs: the system's log folders are only reachable as root. */
+        override val needsRoot: Boolean get() = category == Category.Logs
+    }
 
     /** Some folders, as they are on disk; [flat]: every file inside them. */
     data class Folders(val folders: List<FsLocation>, val flat: Boolean = false) : CategorySource {
         /** Some folders are only reachable as root (outside shared storage). */
-        val needsRoot: Boolean get() = folders.any { it.fsId == RootFileSystem.ID }
+        override val needsRoot: Boolean get() = folders.any { it.fsId == RootFileSystem.ID }
     }
 }
 
@@ -138,7 +147,7 @@ object CategoryLayout {
     /** Home's categories until the user changes them, in this order. */
     val defaults = listOf(
         Category.Camera, Category.Screenshots, Category.Downloads, Category.Images,
-        Category.Videos, Category.Audio, Category.Documents, Category.Apps,
+        Category.Videos, Category.Audio, Category.Documents, Category.Apps, Category.Logs,
     )
     val defaultKeys = defaults.map { it.name }
 
@@ -210,6 +219,10 @@ class CategoryRepository(
         Category.Apps -> "(${MediaStore.MediaColumns.MIME_TYPE}=? OR $dataCol LIKE ?)" to
             arrayOf("application/vnd.android.package-archive", "%.apk")
         Category.Downloads -> inFolders(listOfNotNull(Category.Downloads.folder()), showHidden)
+        // *.log and *.log.<n> (GLOB is case-sensitive, LIKE isn't); hidden names only when they show.
+        Category.Logs -> "format!=? AND ($dataCol LIKE ? OR $dataCol GLOB ?)" +
+            (if (showHidden) "" else " AND $dataCol NOT LIKE ?") to
+            (arrayOf(FORMAT_FOLDER, "%.log", "*.log.[0-9]*") + if (showHidden) arrayOf<String>() else arrayOf("%/.%"))
     }
 
     /**
@@ -260,6 +273,10 @@ class CategoryRepository(
                 }
             }.getOrNull()
         } ?: CategoryStats(0, 0)
+        if (source is CategorySource.Builtin && source.category == Category.Logs) {
+            val rootLogs = if (root.isGranted) rootLogs(showHidden) else emptyList()
+            return@withContext CategoryStats(media.count + rootLogs.size, media.bytes + rootLogs.sumOf { it.size }, !root.isGranted)
+        }
         val folders = (source as? CategorySource.Folders)?.folders ?: return@withContext media
         val needsRoot = source.needsRoot && !root.isGranted
         val walked = if (needsRoot) emptyList() else walk(walkedFolders(source), showHidden)
@@ -296,9 +313,23 @@ class CategoryRepository(
                 }
             }
         }
+        if (source is CategorySource.Builtin && source.category == Category.Logs) {
+            if (!root.isGranted) return@withContext out
+            return@withContext (out + rootLogs(showHidden)).sortedByDescending { it.lastModified }
+        }
         val walked = walkedFolders(source)
         if (walked.isEmpty() || !root.isGranted) return@withContext out
         (out + walk(walked, showHidden)).sortedByDescending { it.lastModified }
+    }
+
+    /** The Logs category's files on the root file system: every file in the log folders that exist, and the single log files. */
+    private suspend fun rootLogs(showHidden: Boolean): List<FileItem> {
+        val fs = fileSystems.find(RootFileSystem.ID) ?: return emptyList()
+        val folders = LogFolders.folders.map { FsLocation(RootFileSystem.ID, it.first) }
+        val files = LogFolders.files.mapNotNull { p ->
+            try { fs.stat(p).takeIf { !it.isDirectory } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        }
+        return walk(folders, showHidden) + files
     }
 
     /** A custom category's folders that MediaStore can't list: those on the root file system. */

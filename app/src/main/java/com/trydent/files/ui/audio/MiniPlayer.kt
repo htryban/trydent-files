@@ -1,5 +1,7 @@
 package com.trydent.files.ui.audio
 
+import com.trydent.files.ui.components.Tip
+import com.trydent.files.ui.components.TipIconButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -86,11 +88,13 @@ fun MiniPlayer(insets: WindowInsets) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        IconButton(onClick = a::togglePlay) {
-                            if (a.buffering) LoadingIndicator(Modifier.size(28.dp))
-                            else Icon(if (a.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (a.playing) "Pause" else "Play")
+                        Tip(if (a.playing) "Pause" else "Play") {
+                            IconButton(onClick = a::togglePlay) {
+                                if (a.buffering) LoadingIndicator(Modifier.size(28.dp))
+                                else Icon(if (a.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (a.playing) "Pause" else "Play")
+                            }
                         }
-                        IconButton(onClick = a::close) { Icon(Icons.Rounded.Close, "Close player") }
+                        TipIconButton(Icons.Rounded.Close, "Close player", onClick = a::close)
                     }
                     MiniProgress()
                 }

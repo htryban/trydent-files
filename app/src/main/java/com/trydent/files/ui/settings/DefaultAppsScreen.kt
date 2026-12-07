@@ -29,7 +29,6 @@ import androidx.compose.material.icons.rounded.WrapText
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -64,6 +63,7 @@ import com.trydent.files.core.vfs.FileItem
 import com.trydent.files.core.vfs.FsLocation
 import com.trydent.files.ui.LocalNavigator
 import com.trydent.files.ui.components.AppIcon
+import com.trydent.files.ui.components.TipIconButton
 import com.trydent.files.ui.components.GroupCard
 import com.trydent.files.ui.components.GroupRow
 import com.trydent.files.ui.components.IconTile
@@ -115,7 +115,7 @@ fun DefaultAppsScreen() {
         topBar = {
             LargeTopAppBar(
                 title = { Text("Opening files") },
-                navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+                navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
                 scrollBehavior = scroll,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
@@ -197,7 +197,7 @@ fun DefaultAppsScreen() {
                             ext, choice.describe(context), choice,
                             onClick = { editing = ext },
                             trailing = {
-                                IconButton(onClick = { c.settings.setDefaultApp(ext, null) }) { Icon(Icons.Rounded.Close, "Remove") }
+                                TipIconButton(Icons.Rounded.Close, "Remove", onClick = { c.settings.setDefaultApp(ext, null) })
                             },
                         )
                     }

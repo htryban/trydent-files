@@ -1,5 +1,6 @@
 package com.trydent.files.ui.viewer
 
+import com.trydent.files.ui.components.TipIconButton
 import android.graphics.BitmapFactory
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.PredictiveBackHandler
@@ -45,10 +46,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
+import com.trydent.files.ui.components.DoneToastHost
+import com.trydent.files.ui.components.DoneToastState
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -115,7 +117,7 @@ import kotlin.math.abs
  * messages (a delete) show above the picture too. [onShowInFolder] opens the picture's folder in the app, scrolled to it.
  */
 @Composable
-fun PhotoViewerHost(snackbar: SnackbarHostState, onShowInFolder: (FsLocation) -> Unit) {
+fun PhotoViewerHost(snackbar: SnackbarHostState, toast: DoneToastState, onShowInFolder: (FsLocation) -> Unit) {
     val c = LocalAppContainer.current
     val session = c.viewer.session
     // The last session stays on screen while the viewer animates away.
@@ -132,6 +134,7 @@ fun PhotoViewerHost(snackbar: SnackbarHostState, onShowInFolder: (FsLocation) ->
                 session = shown,
                 closing = session == null,
                 snackbar = snackbar,
+                toast = toast,
                 onClose = c.viewer::close,
                 onShowInFolder = onShowInFolder,
             )
@@ -144,6 +147,7 @@ private fun PhotoViewer(
     session: ViewerSession,
     closing: Boolean,
     snackbar: SnackbarHostState,
+    toast: DoneToastState,
     onClose: () -> Unit,
     onShowInFolder: (FsLocation) -> Unit,
 ) {
@@ -227,6 +231,7 @@ private fun PhotoViewer(
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp))
+        DoneToastHost(toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp))
     }
 
     info?.let { item ->
@@ -387,7 +392,7 @@ private fun TopChrome(item: FileItem, position: String, onClose: () -> Unit, onS
             .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 28.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Close", tint = Color.White) }
+        TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Close", onClick = onClose, tint = Color.White)
         Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
             Text(
                 item.name,
@@ -399,7 +404,7 @@ private fun TopChrome(item: FileItem, position: String, onClose: () -> Unit, onS
             Text(position, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f), maxLines = 1)
         }
         if (onShowInFolder != null) {
-            IconButton(onClick = onShowInFolder) { Icon(Icons.Rounded.FolderOpen, "Show in folder", tint = Color.White) }
+            TipIconButton(Icons.Rounded.FolderOpen, "Show in folder", onClick = onShowInFolder, tint = Color.White)
         }
     }
 }
