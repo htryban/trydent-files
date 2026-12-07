@@ -16,6 +16,7 @@ import kotlinx.coroutines.withContext
 import java.util.Properties
 import java.util.zip.ZipFile
 
+@kotlinx.serialization.Serializable
 enum class ModuleFeature(val label: String) {
     WebUI("WebUI"),
     Action("Action"),

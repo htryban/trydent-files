@@ -38,8 +38,17 @@ data class FileItem(
     /** Number of entries, for directories, when cheap to know. */
     val childCount: Int? = null,
     val mimeType: String? = null,
+    /** What Coil loads for a thumbnail when there's no local file to read (cloud storage). */
+    val preview: Any? = null,
+    /**
+     * Set for files that only exist as a format of their own (Google Docs, Sheets, Slides):
+     * a copy taken out of the file system is converted to this type, e.g. "docx".
+     */
+    val exportExtension: String? = null,
 ) {
     val name: String get() = location.name
+    /** The name a copy gets outside this file system: Google Docs gain their export extension. */
+    val copyName: String get() = exportExtension?.let { "$name.$it" } ?: name
     val path: String get() = location.path
     val isHidden: Boolean get() = name.startsWith(".")
     val extension: String get() = if (isDirectory) "" else name.substringAfterLast('.', "").lowercase()
@@ -74,6 +83,12 @@ enum class FileKind {
 
         fun of(ext: String, mime: String? = null): FileKind = byExt[ext] ?: when {
             mime == null -> Other
+            mime == "application/pdf" -> Pdf
+            mime.contains("wordprocessing") || mime == "application/msword" || mime.endsWith("opendocument.text") ||
+                mime.endsWith("google-apps.document") -> Document
+            mime.contains("spreadsheet") || mime == "application/vnd.ms-excel" -> Spreadsheet
+            mime.contains("presentation") || mime == "application/vnd.ms-powerpoint" -> Presentation
+            mime.endsWith("google-apps.drawing") -> Image
             mime.startsWith("image/") -> Image
             mime.startsWith("video/") -> Video
             mime.startsWith("audio/") -> Audio
@@ -86,4 +101,4 @@ enum class FileKind {
 /** Something a file system can do beyond the basics. */
 enum class Capability { Posix, Chmod, Chown, SELinux, Thumbnails, LocalPaths }
 
-class FsException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class FsException(message: String, cause: Throwable? = null) : Exception(message, cause)

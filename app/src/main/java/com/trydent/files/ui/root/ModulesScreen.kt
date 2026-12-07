@@ -1,6 +1,7 @@
 package com.trydent.files.ui.root
 
 import android.content.Intent
+import com.trydent.files.ui.components.AppBottomSheet
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
@@ -47,7 +48,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -97,7 +97,7 @@ private enum class Filter(val label: String) { All("All"), Enabled("Enabled"), D
 
 /** A stable, varied color per module, like app icons; grey when it's off. */
 @Composable
-private fun moduleTone(id: String, enabled: Boolean): Tone {
+internal fun moduleTone(id: String, enabled: Boolean): Tone {
     if (!enabled) return Accent.Slate.tone()
     val palette = listOf(Accent.Blue, Accent.Green, Accent.Orange, Accent.Purple, Accent.Pink, Accent.Teal, Accent.Amber)
     return palette[id.hashCode().absoluteValue % palette.size].tone()
@@ -220,7 +220,7 @@ private fun ModuleSheet(m: RootModule, managerLabel: String?, onDismiss: () -> U
     val size by produceState<String?>("Calculating…", m.path) {
         value = runCatching { c.modules.sizeOf(m) }.getOrNull()?.let(Format::size) ?: "Unknown"
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 16.dp),
         ) {
@@ -395,7 +395,7 @@ private fun plural(n: Int, word: String) = if (n == 1) "1 $word" else "$n ${word
 private fun LsposedSheet(m: LsposedModule, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val nav = LocalNavigator.current
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 16.dp),
         ) {

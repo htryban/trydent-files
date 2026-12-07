@@ -48,6 +48,10 @@ class LocalFileSystem : FileSystem {
 
     override suspend fun openInput(path: String): InputStream = io { FileInputStream(path) }
 
+    override suspend fun openInput(path: String, offset: Long): InputStream = io {
+        FileInputStream(path).also { if (offset > 0) it.channel.position(offset) }
+    }
+
     override suspend fun openOutput(path: String): OutputStream = io { FileOutputStream(path) }
 
     override fun localPath(path: String) = path

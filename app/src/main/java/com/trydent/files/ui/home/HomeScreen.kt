@@ -24,20 +24,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderSpecial
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
@@ -84,11 +78,33 @@ import com.trydent.files.core.root.ManagerApp
 import com.trydent.files.core.root.ManagerKind
 import com.trydent.files.core.root.ModulesState
 import com.trydent.files.core.root.RootState
+import com.trydent.files.ui.modzip.rememberDeviceRooted
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import com.trydent.files.core.storage.Category
+import com.trydent.files.core.storage.CategoryRef
+import com.trydent.files.core.storage.CategorySource
 import com.trydent.files.core.storage.CategoryStats
+import com.trydent.files.core.storage.CustomCategory
+import com.trydent.files.ui.category.CustomCategorySheet
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import com.trydent.files.core.storage.Volume
 import com.trydent.files.core.util.Format
 import com.trydent.files.core.vfs.FsLocation
+import com.trydent.files.core.vfs.FileKind
+import androidx.compose.material.icons.rounded.Android
 import com.trydent.files.core.vfs.RootFileSystem
 import com.trydent.files.ui.LocalNavigator
 import com.trydent.files.ui.Route
@@ -98,6 +114,7 @@ import com.trydent.files.ui.components.GroupRow
 import com.trydent.files.ui.components.IconTile
 import com.trydent.files.ui.components.Pill
 import com.trydent.files.ui.components.SectionHeader
+import com.trydent.files.ui.network.rememberDriveSignIn
 import com.trydent.files.ui.components.tone
 import com.trydent.files.ui.theme.Accent
 import com.trydent.files.ui.theme.Tone
@@ -109,46 +126,58 @@ import kotlinx.coroutines.launch
 data class HomeState(
     val hasAccess: Boolean = true,
     val volumes: List<Volume> = emptyList(),
-    val categories: Map<Category, CategoryStats?> = Category.entries.associateWith { null },
+    /** Counts for the categories on Home, as they arrive. */
+    val stats: Map<CategorySource, CategoryStats> = emptyMap(),
 )
 
 class HomeViewModel(private val c: AppContainer) : ViewModel() {
     private val _state = MutableStateFlow(HomeState())
     val state = _state.asStateFlow()
 
+    init {
+        // Categories added, edited or shown again need counts; all of them once hidden files show or
+        // hide, and the built-in ones when what's excluded from search changes (they leave it out).
+        viewModelScope.launch {
+            var hidden = c.settings.settings.value.showHidden
+            var excluded = c.settings.settings.value.searchExcluded
+            c.settings.settings.map { s -> Triple(s.categories.map { it.source }, s.showHidden, s.searchExcluded) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { (sources, showHidden, ex) ->
+                    val all = showHidden != hidden
+                    val builtins = ex != excluded
+                    hidden = showHidden; excluded = ex
+                    if (c.storage.hasAllFilesAccess) loadStats(
+                        sources.filter { all || it !in _state.value.stats || builtins && it is CategorySource.Builtin },
+                    )
+                }
+        }
+        // Root is asked for as the app starts: categories with root folders count again once it's there.
+        viewModelScope.launch {
+            c.root.state.map { it is RootState.Granted }.distinctUntilChanged().drop(1).collect {
+                if (c.storage.hasAllFilesAccess) loadStats(c.settings.settings.value.categories.map { it.source }.filter { s -> (s as? CategorySource.Folders)?.needsRoot == true })
+            }
+        }
+    }
+
     fun refresh() {
         viewModelScope.launch {
             val access = c.storage.hasAllFilesAccess
             _state.update { it.copy(hasAccess = access, volumes = c.storage.volumes()) }
-            if (access) Category.entries.forEach { cat ->
-                launch {
-                    val s = c.categories.stats(cat)
-                    _state.update { it.copy(categories = it.categories + (cat to s)) }
-                }
+            if (access) loadStats(c.settings.settings.value.categories.map { it.source })
+        }
+    }
+
+    private fun loadStats(sources: List<CategorySource>) {
+        val showHidden = c.settings.settings.value.showHidden
+        sources.forEach { source ->
+            viewModelScope.launch {
+                val s = c.categories.stats(source, showHidden)
+                _state.update { it.copy(stats = it.stats + (source to s)) }
             }
         }
     }
 }
-
-private val Category.icon: ImageVector
-    get() = when (this) {
-        Category.Downloads -> Icons.Rounded.Download
-        Category.Images -> Icons.Rounded.Image
-        Category.Videos -> Icons.Rounded.Movie
-        Category.Audio -> Icons.Rounded.MusicNote
-        Category.Documents -> Icons.Rounded.Description
-        Category.Apps -> Icons.Rounded.Android
-    }
-
-private val Category.accent: Accent
-    get() = when (this) {
-        Category.Downloads -> Accent.Blue
-        Category.Images -> Accent.Green
-        Category.Videos -> Accent.Red
-        Category.Audio -> Accent.Orange
-        Category.Documents -> Accent.Purple
-        Category.Apps -> Accent.Teal
-    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -161,10 +190,39 @@ fun HomeScreen() {
     val root by c.root.state.collectAsStateWithLifecycle()
     val settings by c.settings.settings.collectAsStateWithLifecycle()
     val manager by c.rootAccess.manager.collectAsStateWithLifecycle()
+    val rooted = rememberDeviceRooted()
     val modules by c.modules.state.collectAsStateWithLifecycle()
     val busy by c.rootAccess.busy.collectAsStateWithLifecycle()
+    val driveAccounts by c.drive.accounts.collectAsStateWithLifecycle()
+    val netConnections by c.network.connections.collectAsStateWithLifecycle()
+    val signInToDrive = rememberDriveSignIn { nav.browse(c.drive.home(it.email)) }
     val scope = rememberCoroutineScope()
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val listState = rememberLazyListState()
+
+    // Categories: the working order shows at once, edits are saved as they happen.
+    val shownKeys = settings.categories.map { it.key }
+    val order = remember { mutableStateListOf<String>().apply { addAll(shownKeys) } }
+    val saveOrder = { c.settings.setCategoryOrder(order.toList()) }
+    val reorder = rememberReorderState(order, onDropped = saveOrder)
+    LaunchedEffect(shownKeys) {
+        if (reorder.dragged == null && order.toList() != shownKeys) {
+            order.clear()
+            order.addAll(shownKeys)
+        }
+    }
+    val allCategories = remember(settings.customCategories) {
+        (Category.entries.map(CategoryRef::Builtin) + settings.customCategories.map(CategoryRef::Custom)).associateBy { it.key }
+    }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var editorOpen by remember { mutableStateOf(false) }
+    var editorTarget by remember { mutableStateOf<CustomCategory?>(null) }
+    val finishEditing = {
+        editing = false
+        if (order.isEmpty()) c.ops.message("Categories hidden. Settings › Reset categories brings them back")
+    }
+    BackHandler(enabled = editing) { finishEditing() }
 
     LifecycleResumeEffect(Unit) {
         vm.refresh()
@@ -204,8 +262,18 @@ fun HomeScreen() {
     ) { pad ->
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             val columns = if (maxWidth > 600.dp) 3 else 2
+            val density = LocalDensity.current
             LazyColumn(
-                modifier = Modifier.widthIn(max = 960.dp).fillMaxSize(),
+                state = listState,
+                modifier = Modifier.widthIn(max = 960.dp).fillMaxSize().onGloballyPositioned { coords ->
+                    // A dragged category scrolls the list near the edges of what's visible (below the top bar).
+                    reorder.scrollable = listState
+                    reorder.viewport = {
+                        coords.takeIf { it.isAttached }?.boundsInWindow()?.let { b ->
+                            b.copy(top = b.top + with(density) { pad.calculateTopPadding().toPx() })
+                        }
+                    }
+                },
                 contentPadding = PaddingValues(
                     start = 16.dp, end = 16.dp,
                     top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + 96.dp,
@@ -234,9 +302,40 @@ fun HomeScreen() {
                     }
                 }
 
-                item(key = "cat-h") { SectionHeader("Categories") }
-                item(key = "cats") {
-                    CategoryGrid(state.categories, columns) { nav.push(Route.CategoryList(it)) }
+                // All taken off Home: the section goes (Settings › Reset categories brings it back).
+                if (order.isNotEmpty() || editing) {
+                    item(key = "cat-h") {
+                        SectionHeader(
+                            if (editing) "Edit categories" else "Categories",
+                            action = if (editing) {
+                                { FilledTonalButton(onClick = finishEditing) { Text("Done") } }
+                            } else null,
+                        )
+                    }
+                    item(key = "cats") {
+                        CategoriesGrid(
+                            refs = order.mapNotNull { allCategories[it] },
+                            stats = state.stats,
+                            columns = columns,
+                            editing = editing,
+                            reorder = reorder,
+                            onOpen = { ref ->
+                                when (ref) {
+                                    is CategoryRef.Builtin -> nav.push(Route.CategoryList(ref.category))
+                                    // A custom category is its folder, as it is on disk; several are listed first.
+                                    is CategoryRef.Custom -> ref.custom.folders.singleOrNull()?.let(nav::browse)
+                                        ?: nav.push(Route.CustomCategoryList(ref.custom.id))
+                                }
+                            },
+                            onStartEditing = { editing = true },
+                            onRemove = { ref ->
+                                order.remove(ref.key)
+                                saveOrder()
+                            },
+                            onEdit = { editorTarget = it; editorOpen = true },
+                            onAdd = { choosing = true },
+                        )
+                    }
                 }
 
                 item(key = "storage-h") { SectionHeader("Storage") }
@@ -276,19 +375,73 @@ fun HomeScreen() {
                 item(key = "net") {
                     GroupCard {
                         val soon = { nav.selectTab(Tab.Network) }
-                        GroupRow("Google Drive", Icons.Rounded.Cloud, Accent.Blue.tone(), subtitle = "Cloud storage",
-                            onClick = soon, trailing = { Pill("Soon", Accent.Blue.tone()) })
-                        GroupRow("Network share", Icons.Rounded.Lan, Accent.Teal.tone(), subtitle = "SMB · NAS and PCs on your network",
-                            onClick = soon, trailing = { Pill("Soon", Accent.Teal.tone()) })
-                        GroupRow("SFTP", Icons.Rounded.Terminal, Accent.Purple.tone(), subtitle = "Files over SSH",
-                            onClick = soon, trailing = { Pill("Soon", Accent.Purple.tone()) })
+                        driveAccounts.forEach { a ->
+                            GroupRow("Google Drive", Icons.Rounded.Cloud, Accent.Blue.tone(), subtitle = a.email,
+                                onClick = { nav.browse(c.drive.home(a.email)) }, trailing = { Chevron() })
+                        }
+                        if (driveAccounts.isEmpty()) {
+                            GroupRow("Google Drive", Icons.Rounded.Cloud, Accent.Blue.tone(), subtitle = "Sign in with your Google account",
+                                onClick = { signInToDrive(null) }, trailing = { Pill("Sign in", Accent.Blue.tone()) })
+                        }
+                        netConnections.forEach { n ->
+                            val smb = n.type == com.trydent.files.core.net.NetType.Smb
+                            GroupRow(
+                                n.name, if (smb) Icons.Rounded.Lan else Icons.Rounded.Terminal,
+                                if (smb) Accent.Teal.tone() else Accent.Purple.tone(),
+                                subtitle = "${n.type.label} · ${n.host}" + (n.share?.let { " · $it" } ?: ""),
+                                onClick = { nav.browse(c.network.home(n)) }, trailing = { Chevron() },
+                            )
+                        }
+                        if (netConnections.isEmpty()) {
+                            GroupRow("Network share", Icons.Rounded.Lan, Accent.Teal.tone(), subtitle = "SMB · Find the NAS and PCs on your Wi-Fi",
+                                onClick = soon, trailing = { Chevron() })
+                            GroupRow("SFTP", Icons.Rounded.Terminal, Accent.Purple.tone(), subtitle = "Files over SSH",
+                                onClick = soon, trailing = { Chevron() })
+                        } else {
+                            GroupRow("Add a connection", Icons.Rounded.Lan, Accent.Teal.tone(), subtitle = "SMB or SFTP, found on your Wi-Fi or typed in",
+                                onClick = soon)
+                        }
                         GroupRow("WebDAV & FTP", Icons.Rounded.Public, Accent.Orange.tone(), subtitle = "Nextcloud, servers",
                             onClick = soon, trailing = { Pill("Soon", Accent.Orange.tone()) })
+                    }
+                }
+
+                item(key = "tools-h") { SectionHeader("Tools") }
+                item(key = "tools") {
+                    GroupCard {
+                        GroupRow(
+                            "Storage map", Icons.Rounded.Dashboard, Accent.Blue.tone(),
+                            subtitle = "See what takes up space",
+                            onClick = { nav.push(Route.StorageMap) }, trailing = { Chevron() },
+                        )
+                        GroupRow(
+                            "APK cleanup", Icons.Rounded.Android, FileKind.Apk.tone(),
+                            subtitle = "Old app versions and installers you no longer need",
+                            onClick = { nav.push(Route.ApkCleanup) }, trailing = { Chevron() },
+                        )
+                        if (rooted) GroupRow(
+                            "Module zip cleanup", Icons.Rounded.Extension, Accent.Purple.tone(),
+                            subtitle = "Old Magisk, KernelSU and APatch module zips",
+                            onClick = { nav.push(Route.ModuleZips) }, trailing = { Chevron() },
+                        )
                     }
                 }
             }
         }
     }
+
+    if (choosing) CategoryChooserSheet(
+        shown = order.toList(),
+        custom = settings.customCategories,
+        onShow = { ref, show ->
+            if (show) { if (ref.key !in order) order.add(ref.key) } else order.remove(ref.key)
+            saveOrder()
+        },
+        onEdit = { choosing = false; editorTarget = it; editorOpen = true },
+        onNew = { choosing = false; editorTarget = null; editorOpen = true },
+        onDismiss = { choosing = false },
+    )
+    if (editorOpen) CustomCategorySheet(editorTarget, onDismiss = { editorOpen = false })
 }
 
 @Composable
@@ -504,38 +657,6 @@ private fun AccessCard(onAllow: () -> Unit) {
             )
             Spacer(Modifier.height(14.dp))
             Button(onClick = onAllow) { Text("Allow") }
-        }
-    }
-}
-
-@Composable
-private fun CategoryGrid(stats: Map<Category, CategoryStats?>, columns: Int, onClick: (Category) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Category.entries.chunked(columns).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                row.forEach { cat ->
-                    val s = stats[cat]
-                    Surface(
-                        onClick = { onClick(cat) },
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = MaterialTheme.shapes.large,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Column(Modifier.padding(16.dp)) {
-                            IconTile(cat.icon, cat.accent.tone(), size = 44.dp)
-                            Spacer(Modifier.height(14.dp))
-                            Text(cat.name, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                if (s == null) "…" else if (s.count == 0) "Empty" else "${Format.items(s.count)} · ${Format.size(s.bytes)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-            }
         }
     }
 }

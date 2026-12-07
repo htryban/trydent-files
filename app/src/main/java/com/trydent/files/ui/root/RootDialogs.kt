@@ -1,6 +1,7 @@
 package com.trydent.files.ui.root
 
 import androidx.compose.foundation.clickable
+import com.trydent.files.ui.components.AppBottomSheet
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -28,7 +29,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -137,7 +137,7 @@ private fun LinkManagerSheet(openAfter: Boolean, onDismiss: () -> Unit) {
     val shownApps = apps?.filter { it.pkg !in suggestedPkgs && matches(it.label, it.pkg) }
     val link = { pkg: String -> access.link(pkg, openAfter); Unit }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
+    AppBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f).imePadding()) {
             Column(Modifier.padding(horizontal = 24.dp)) {
                 Text("Link root manager", style = MaterialTheme.typography.headlineSmall)

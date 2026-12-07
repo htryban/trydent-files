@@ -1,10 +1,8 @@
 package com.trydent.files.core.search
 
-import android.os.Environment
 import com.trydent.files.core.storage.Category
 import com.trydent.files.core.vfs.FileKind
 import com.trydent.files.core.vfs.FsLocation
-import com.trydent.files.core.vfs.LocalFileSystem
 import kotlinx.serialization.Serializable
 import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
@@ -14,12 +12,9 @@ import java.util.concurrent.ConcurrentHashMap
 data class SearchOrigin(val folder: FsLocation? = null, val type: TypeFilter? = null, val scope: SearchScope? = null) {
     companion object {
         fun of(c: Category): SearchOrigin = when (c) {
-            Category.Downloads -> SearchOrigin(
-                folder = FsLocation(
-                    LocalFileSystem.ID,
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path,
-                ),
-            )
+            Category.Downloads -> SearchOrigin(folder = c.folder())
+            Category.Screenshots, Category.Camera -> c.folder()?.let { SearchOrigin(folder = it) }
+                ?: SearchOrigin(type = if (c == Category.Camera) null else TypeFilter.Images)
             Category.Images -> SearchOrigin(type = TypeFilter.Images)
             Category.Videos -> SearchOrigin(type = TypeFilter.Videos)
             Category.Audio -> SearchOrigin(type = TypeFilter.Audio)
@@ -109,13 +104,44 @@ data class Match(val score: Int, val ranges: List<IntRange>)
  *  4 inside a word                 5 ignoring separators ("myfile" in "my-file")
  *  8 one typo away from a word's start (only when asked, for the "similar names" pass)
  * ".pdf" / "*.pdf" terms filter by extension.
+ * A query with "/" ("Download/report") is a partial path: the last part is the name query, each
+ * earlier part must be contained in the name of a folder the item is in, in that order.
  */
 class SearchQuery private constructor(
     val raw: String,
     val terms: List<String>,
     val extensions: Set<String>,
+    /** Folder-name parts of a partial path, normalized, outermost first. */
+    val dirSegments: List<String> = emptyList(),
 ) {
-    val isEmpty: Boolean get() = terms.isEmpty() && extensions.isEmpty()
+    val isEmpty: Boolean get() = terms.isEmpty() && extensions.isEmpty() && dirSegments.isEmpty()
+    val hasDirs: Boolean get() = dirSegments.isNotEmpty()
+
+    /**
+     * Whether the folders around an item fit [dirSegments]. [nextAncestor] gives the normalized name
+     * of the next folder up (nearest first) or null at the top. Taking the nearest folder for each
+     * part, from the last part backwards, finds a fit whenever there is one.
+     */
+    fun dirsMatch(nextAncestor: () -> String?): Boolean {
+        var k = dirSegments.lastIndex
+        while (k >= 0) {
+            val n = nextAncestor() ?: return false
+            if (n.contains(dirSegments[k])) k--
+        }
+        return true
+    }
+
+    /** [dirsMatch] for an item known by its path in a file system. */
+    fun dirsMatchPath(path: String): Boolean {
+        if (dirSegments.isEmpty()) return true
+        var end = path.lastIndexOf('/')
+        return dirsMatch {
+            if (end <= 0) null else {
+                val start = path.lastIndexOf('/', end - 1)
+                SearchText.normalize(path.substring(start + 1, end)).also { end = start }
+            }
+        }
+    }
     /** Worth a typo-tolerant second pass. */
     val fuzzyEligible: Boolean get() = terms.any { it.length >= 4 }
     private val compactTerms = terms.map { SearchText.compact(it) }
@@ -140,6 +166,7 @@ class SearchQuery private constructor(
             val dot = norm.lastIndexOf('.')
             if (dot <= 0 || norm.length - dot - 1 > 8 || norm.substring(dot + 1) !in extensions) return null
         }
+        if (terms.isEmpty() && extensions.isEmpty()) return Match(6, emptyList())
         if (terms.isEmpty()) return Match(6, listOf(norm.lastIndexOf('.').let { it until norm.length }))
         val stemEnd = norm.lastIndexOf('.').takeIf { it > 0 } ?: norm.length
         if (terms.size == 1) {
@@ -283,13 +310,20 @@ class SearchQuery private constructor(
 
         fun parse(raw: String): SearchQuery {
             val terms = ArrayList<String>(); val exts = LinkedHashSet<String>()
-            for (tok in SearchText.normalize(raw.trim()).split(Regex("""\s+"""))) {
+            var nameText = raw.trim()
+            var dirs: List<String> = emptyList()
+            if ('/' in nameText) {
+                val parts = nameText.split('/')
+                nameText = parts.last()
+                dirs = parts.dropLast(1).map { SearchText.normalize(it.trim()) }.filter { it.isNotEmpty() }
+            }
+            for (tok in SearchText.normalize(nameText).split(Regex("""\s+"""))) {
                 if (tok.isEmpty()) continue
                 val ext = EXT.find(tok)?.groupValues?.get(1)
                 if (ext != null) exts += ext
                 else tok.trim('*').takeIf { it.isNotEmpty() }?.let { terms += it }
             }
-            return SearchQuery(raw, terms, exts)
+            return SearchQuery(raw, terms, exts, dirs)
         }
     }
 }

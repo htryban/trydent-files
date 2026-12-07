@@ -1,10 +1,12 @@
 package com.trydent.files.core.vfs
 
 import com.topjohnwu.superuser.Shell
+import com.topjohnwu.superuser.nio.FileSystemManager
 import com.trydent.files.core.root.RootManager
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.channels.Channels
 
 /** The whole device, as root, through the root process. */
 class RootFileSystem(private val root: RootManager) : FileSystem {
@@ -40,6 +42,14 @@ class RootFileSystem(private val root: RootManager) : FileSystem {
     }
 
     override suspend fun openInput(path: String): InputStream = io { root.fs().fs.getFile(path).newInputStream() }
+    override suspend fun openInput(path: String, offset: Long): InputStream = io {
+        if (offset <= 0) return@io root.fs().fs.getFile(path).newInputStream()
+        // A channel can start anywhere; the stream would have to read and drop everything before.
+        val fs = root.fs().fs
+        val channel = fs.openChannel(fs.getFile(path), FileSystemManager.MODE_READ_ONLY)
+        channel.position(offset)
+        Channels.newInputStream(channel)
+    }
     override suspend fun openOutput(path: String): OutputStream = io { root.fs().fs.getFile(path).newOutputStream() }
 
     override suspend fun chmod(path: String, mode: Int) = io { root.fs().chmod(path, mode) }

@@ -7,7 +7,22 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.request.crossfade
+import coil3.gif.AnimatedImageDecoder
+import coil3.gif.GifDecoder
 import coil3.video.VideoFrameDecoder
+import com.trydent.files.core.apk.ApkScanner
+import com.trydent.files.core.audio.AudioController
+import com.trydent.files.core.video.VideoController
+import com.trydent.files.core.modzip.ModuleZipScanner
+import com.trydent.files.core.cloud.drive.DriveAccounts
+import com.trydent.files.core.cloud.drive.DriveFileSystem
+import com.trydent.files.core.cloud.drive.DriveThumbFetcher
+import com.trydent.files.core.cloud.drive.DriveThumbKeyer
+import com.trydent.files.core.net.NetConnection
+import com.trydent.files.core.net.NetworkConnections
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import com.trydent.files.core.ops.OperationsManager
 import com.trydent.files.core.root.ModulesRepository
 import com.trydent.files.core.root.RootAccess
@@ -16,15 +31,18 @@ import com.trydent.files.core.root.RootState
 import com.trydent.files.core.search.FileIndex
 import com.trydent.files.core.search.IndexJobService
 import com.trydent.files.core.search.SearchEngine
-import com.trydent.files.core.search.SearchExclusions
+import com.trydent.files.core.vfs.FsLocation
 import com.trydent.files.core.settings.FolderSortStore
+import com.trydent.files.core.settings.SettingsBackup
 import com.trydent.files.core.settings.SettingsRepository
 import com.trydent.files.core.storage.CategoryRepository
+import com.trydent.files.core.storage.StorageMapHolder
 import com.trydent.files.core.storage.StorageRepository
 import com.trydent.files.core.util.FileOpener
 import com.trydent.files.core.vfs.FileSystems
 import com.trydent.files.core.vfs.LocalFileSystem
 import com.trydent.files.core.vfs.RootFileSystem
+import com.trydent.files.ui.viewer.PhotoViewerController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,7 +51,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-private data class IndexConfig(val on: Boolean, val system: Boolean, val excluded: Set<String>, val loaded: Boolean)
+private data class IndexConfig(
+    val on: Boolean,
+    val system: Boolean,
+    val excluded: List<FsLocation>,
+    /** Network and cloud locations to index that are still connected. */
+    val network: Set<String>,
+    val loaded: Boolean,
+)
 
 /** Hand-wired dependencies; one per process. */
 class AppContainer(val context: Context) {
@@ -43,14 +68,38 @@ class AppContainer(val context: Context) {
     val localFs = LocalFileSystem()
     val rootFs = RootFileSystem(root)
     val fileSystems = FileSystems(localFs, rootFs)
+    /** Connected Google Drive accounts; registers one file system per account. */
+    val drive = DriveAccounts(context, fileSystems, scope)
+    /** Saved SMB and SFTP connections; registers one file system per connection. */
+    val network = NetworkConnections(context, fileSystems, scope)
     val storage = StorageRepository(context)
-    val categories = CategoryRepository(context)
+    /** Every APK file on the device, read for cleanup (APK cleanup and APK versions screens). */
+    val apks = ApkScanner(context, scope)
+    val categories = CategoryRepository(context, fileSystems, root) { settings.settings.value.searchExcluded }
     val ops = OperationsManager(fileSystems, scope)
     val rootAccess = RootAccess(context, root, settings, ops, scope)
     val modules = ModulesRepository(context, root)
+    val moduleZips = ModuleZipScanner(context, scope, modules)
     val folderSort = FolderSortStore(context, scope)
-    val index = FileIndex(context, root, scope) { storage.volumes().map { it.path } }
+    /** Settings export and import. */
+    val backup = SettingsBackup(context, settings, folderSort, listOf(object : SettingsBackup.Section {
+        private val list = ListSerializer(NetConnection.serializer())
+        private val json = Json { ignoreUnknownKeys = true }
+        override val key = "network"
+        // Connections without their passwords and keys: those stay encrypted on this phone.
+        override suspend fun export() = json.encodeToJsonElement(list, network.exportable())
+        override suspend fun import(value: JsonElement) = network.import(json.decodeFromJsonElement(list, value))
+    }))
+    val index = FileIndex(context, root, fileSystems, scope) { storage.volumes().map { it.path } }
     val search = SearchEngine(context, fileSystems, index)
+    /** The built-in photo viewer: which pictures it shows, if it's open. */
+    val viewer = PhotoViewerController()
+    /** Storage map scans; they outlive the screen. */
+    val storageMap = StorageMapHolder(storage, root, ops.changes, scope)
+    /** The built-in audio player: its queue and state (the ExoPlayer itself lives in PlaybackService). */
+    val audio = AudioController(context) { ops.message(it) }
+    /** The built-in video player: its session and in-process ExoPlayer, while a video is open. */
+    val video = VideoController(context, fileSystems) { ops.message(it) }
 
     init {
         // Module lists follow the grant; the manager lookup reruns when root arrives (Magisk can
@@ -63,16 +112,22 @@ class AppContainer(val context: Context) {
         }
         // The search index follows its settings (and root, for system files).
         scope.launch {
-            combine(settings.settings, root.state.map { it is RootState.Granted }.distinctUntilChanged()) { s, granted ->
-                IndexConfig(s.searchIndex, s.searchIndexSystem && granted, SearchExclusions.devicePaths(s.searchExcluded), settings.loaded.value)
+            combine(
+                settings.settings,
+                root.state.map { it is RootState.Granted }.distinctUntilChanged(),
+                combine(network.connections, drive.accounts) { nets, accounts ->
+                    nets.mapTo(HashSet()) { it.fsId } + accounts.map { DriveFileSystem.idFor(it.email) }
+                }.distinctUntilChanged(),
+            ) { s, granted, connected ->
+                IndexConfig(s.searchIndex, s.searchIndexSystem && granted, s.searchExcluded, s.searchIndexNetwork intersect connected, settings.loaded.value)
             }.distinctUntilChanged().collect { cfg ->
                 if (!cfg.loaded) return@collect
-                index.configure(cfg.on, cfg.system, cfg.excluded)
+                index.configure(cfg.on, cfg.system, cfg.excluded, cfg.network)
                 IndexJobService.schedule(context, cfg.on)
             }
         }
         // Our own changes reach the index right away; the rest is picked up on refresh.
-        scope.launch { ops.changes.collect { index.changed() } }
+        scope.launch { ops.changes.collect { index.changed(it) } }
     }
 
     /** Ask for root and remember a grant, so later launches reconnect without asking. */
@@ -97,7 +152,13 @@ class TrydentApp : Application(), SingletonImageLoader.Factory {
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
-            .components { add(VideoFrameDecoder.Factory()) }
+            .components {
+                add(VideoFrameDecoder.Factory())
+                // Animated GIF and WebP in the photo viewer.
+                add(if (android.os.Build.VERSION.SDK_INT >= 28) AnimatedImageDecoder.Factory() else GifDecoder.Factory())
+                add(DriveThumbFetcher.Factory { container.fileSystems })
+                add(DriveThumbKeyer())
+            }
             .crossfade(true)
             .build()
 }

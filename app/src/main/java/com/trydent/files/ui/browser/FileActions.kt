@@ -1,6 +1,25 @@
 package com.trydent.files.ui.browser
 
 import android.content.ClipData
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Extension
+import com.trydent.files.ui.Route
+import com.trydent.files.ui.modzip.rememberDeviceRooted
+import com.trydent.files.ui.Navigator
+import com.trydent.files.ui.LocalNavigator
+import com.trydent.files.core.text.TextFiles
+import com.trydent.files.core.audio.AudioFiles
+import com.trydent.files.core.video.VideoFiles
+import com.trydent.files.core.open.BuiltIn
+import com.trydent.files.core.open.DefaultApps
+import com.trydent.files.core.open.OpenChoice
+import com.trydent.files.core.net.NetFileSystem
+import com.trydent.files.core.net.NetType
+import com.trydent.files.ui.open.DefaultAppSheet
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.FolderZip
+import com.trydent.files.core.vfs.FileKind
+import com.trydent.files.ui.components.AppBottomSheet
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.clickable
@@ -14,15 +33,19 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FileCopy
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Search
@@ -35,7 +58,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,6 +67,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -65,13 +88,17 @@ import com.trydent.files.LocalAppContainer
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.trydent.files.core.search.SearchExclusions
 import com.trydent.files.core.util.FileOpener
+import com.trydent.files.core.util.Zipper
 import com.trydent.files.core.util.Format
 import com.trydent.files.core.vfs.Capability
 import com.trydent.files.core.vfs.FileItem
 import com.trydent.files.core.vfs.FileSystem
 import com.trydent.files.core.vfs.FsLocation
 import com.trydent.files.core.vfs.Posix
+import com.trydent.files.ui.viewer.Pictures
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Which sheet or dialog is showing for the file actions. */
 class FileActionsState {
@@ -80,45 +107,184 @@ class FileActionsState {
     var rename by mutableStateOf<FileItem?>(null)
     var delete by mutableStateOf<List<FileItem>?>(null)
     var chmod by mutableStateOf<FileItem?>(null)
+    /** "Always open with": the file whose type gets a default app. */
+    var alwaysOpen by mutableStateOf<FileItem?>(null)
 }
 
 @Composable
 fun rememberFileActionsState() = remember { FileActionsState() }
 
-suspend fun openItem(context: Context, c: AppContainer, item: FileItem, chooser: Boolean = false) {
+/**
+ * Opens a file. A default app the user set for its type wins (Settings › Opening files); then
+ * pictures, PDFs and text open in the app's own viewers (when on), the rest in another app.
+ * Pictures swipe through the other pictures among [siblings] (the list the file was tapped in).
+ * [nav] is where PDFs and text open; without it, they go to another app. [chooser] always asks.
+ */
+suspend fun openItem(
+    context: Context, c: AppContainer, item: FileItem, chooser: Boolean = false, siblings: List<FileItem>? = null,
+    nav: Navigator? = null,
+) {
     try {
         val fs = c.fileSystems[item.location]
+        val settings = c.settings.settings.value
+        val web = fs.opensOnWeb(item)
+        var pick = if (chooser || web) null else settings.defaultApps[item.extension]
+        if (pick?.pkg != null && !DefaultApps.installed(context, pick.pkg!!)) {
+            c.ops.message("${pick.label ?: pick.pkg} isn't installed any more")
+            pick = null
+        }
+        pick?.builtIn?.let { if (openBuiltIn(c, item, it, siblings, nav)) return }
+        if (pick == null && !chooser && !web) {
+            if (settings.builtInViewer && Pictures.viewable(item)) {
+                c.viewer.open(siblings ?: listOf(item), item)
+                return
+            }
+            if (settings.audioPlayer && AudioFiles.playable(item)) {
+                c.audio.open(c.fileSystems, siblings ?: listOf(item), item)
+                return
+            }
+            if (settings.videoPlayer && VideoFiles.playable(item)) {
+                c.video.open(siblings ?: listOf(item), item)
+                return
+            }
+            if (nav != null && settings.pdfViewer && item.kind == FileKind.Pdf) {
+                nav.push(Route.PdfViewer(item.location))
+                return
+            }
+            if (nav != null && settings.textEditor && (
+                    TextFiles.isText(item) ||
+                        // No known type (a script with no extension, a README): look inside, if it's here on the phone.
+                        !fs.isRemote && TextFiles.worthSniffing(item) && runCatching { TextFiles.looksLikeText(fs, item.path) }.getOrDefault(false)
+                    )
+            ) {
+                nav.push(Route.TextEditor(item.location))
+                return
+            }
+        }
+        val ask = chooser || pick?.ask == true
+        val component = pick?.component
+        if (web) {
+            val link = fs.webLink(item.path)
+            if (link == null || !FileOpener.openLink(context, link, chooser)) c.ops.message("No app can open “${item.name}”")
+            return
+        }
+        if (fs.isRemote) {
+            c.ops.fetch("Downloading “${item.name}”", item.size) { progress ->
+                val uri = FileOpener.uriFor(context, fs, item, progress)
+                withContext(Dispatchers.Main) {
+                    if (!FileOpener.open(context, uri, item.resolvedMime, ask, component)) c.ops.message("No app can open “${item.name}”")
+                }
+            }
+            return
+        }
         val uri = FileOpener.uriFor(context, fs, item)
-        if (!FileOpener.open(context, uri, item.resolvedMime, chooser)) c.ops.message("No app can open “${item.name}”")
+        if (!FileOpener.open(context, uri, item.resolvedMime, ask, component)) c.ops.message("No app can open “${item.name}”")
     } catch (e: Exception) {
         c.ops.message("Couldn't open “${item.name}”: ${e.message}")
     }
 }
 
-suspend fun shareItems(context: Context, c: AppContainer, items: List<FileItem>) {
-    val files = items.filter { !it.isDirectory }
-    if (files.isEmpty()) { c.ops.message("Folders can't be shared yet"); return }
+/** Opens [item] with [choice] right after the user picked it as the default for its type. */
+private suspend fun openWith(context: Context, c: AppContainer, item: FileItem, choice: OpenChoice, nav: Navigator) {
+    choice.builtIn?.let { if (openBuiltIn(c, item, it, null, nav)) return }
     try {
+        val fs = c.fileSystems[item.location]
+        if (fs.isRemote) {
+            c.ops.fetch("Downloading “${item.name}”", item.size) { progress ->
+                val uri = FileOpener.uriFor(context, fs, item, progress)
+                withContext(Dispatchers.Main) { FileOpener.open(context, uri, item.resolvedMime, choice.ask, choice.component) }
+            }
+        } else {
+            FileOpener.open(context, FileOpener.uriFor(context, fs, item), item.resolvedMime, choice.ask, choice.component)
+        }
+    } catch (e: Exception) {
+        c.ops.message("Couldn't open “${item.name}”: ${e.message}")
+    }
+}
+
+/** Opens [item] in one of the app's own viewers; false when that viewer can't show it from here. */
+private fun openBuiltIn(c: AppContainer, item: FileItem, viewer: BuiltIn, siblings: List<FileItem>?, nav: Navigator?): Boolean =
+    when (viewer) {
+        BuiltIn.Photos -> Pictures.viewable(item).also { if (it) c.viewer.open(siblings ?: listOf(item), item) }
+        BuiltIn.Pdf -> (nav != null).also { if (it) nav!!.push(Route.PdfViewer(item.location)) }
+        BuiltIn.Text -> (nav != null).also { if (it) nav!!.push(Route.TextEditor(item.location)) }
+        BuiltIn.Audio -> AudioFiles.playable(item).also { if (it) c.audio.open(c.fileSystems, siblings ?: listOf(item), item) }
+        BuiltIn.Video -> VideoFiles.playable(item).also { if (it) c.video.open(siblings ?: listOf(item), item) }
+    }
+
+/**
+ * Shares files with another app. Folders go as zips (made in the cache, under the progress card):
+ * apps can only receive files.
+ */
+suspend fun shareItems(context: Context, c: AppContainer, items: List<FileItem>) {
+    if (items.isEmpty()) return
+    val files = items.filter { !it.isDirectory }
+    val folders = items.filter { it.isDirectory }
+    try {
+        val fs = c.fileSystems[items[0].location]
+        // A Google Doc is shared as its link: that's what people expect to receive.
+        if (items.size == 1 && files.size == 1 && fs.opensOnWeb(files[0])) {
+            fs.webLink(files[0].path)?.let { FileOpener.shareText(context, it) } ?: c.ops.message("This file has no link to share")
+            return
+        }
+        val mime = when {
+            folders.isNotEmpty() && files.isEmpty() -> "application/zip"
+            folders.isNotEmpty() -> "*/*"
+            else -> files.map { it.resolvedMime }.distinct().singleOrNull() ?: "*/*"
+        }
+        if (folders.isNotEmpty()) {
+            val title = if (folders.size == 1) "Zipping “${folders[0].name}”" else "Zipping ${folders.size} folders"
+            c.ops.fetch(title, 0, cancelled = "Sharing cancelled", failed = "Couldn't share") { progress ->
+                val folderBytes = Zipper.measure(c.fileSystems, folders)
+                c.ops.setProgressTotal(folderBytes + files.sumOf { it.size })
+                var before = 0L
+                val zips = folders.map { f ->
+                    val zip = FileOpener.zipForSharing(context, c.fileSystems, f) { progress(before + it) }
+                    before += zip.second
+                    zip.first
+                }
+                val uris = zips + files.map { f ->
+                    FileOpener.uriFor(context, c.fileSystems[f.location], f) { progress(before + it) }.also { before += f.size }
+                }
+                withContext(Dispatchers.Main) { FileOpener.share(context, uris, mime) }
+            }
+            return
+        }
+        if (files.any { c.fileSystems[it.location].isRemote }) {
+            val total = files.sumOf { it.size }
+            c.ops.fetch(if (files.size == 1) "Downloading “${files[0].name}”" else "Downloading ${files.size} files", total) { progress ->
+                var before = 0L
+                val uris = files.map { f ->
+                    FileOpener.uriFor(context, c.fileSystems[f.location], f) { progress(before + it) }.also { before += f.size }
+                }
+                withContext(Dispatchers.Main) { FileOpener.share(context, uris, mime) }
+            }
+            return
+        }
         val uris = files.map { FileOpener.uriFor(context, c.fileSystems[it.location], it) }
-        val mime = files.map { it.resolvedMime }.distinct().singleOrNull() ?: "*/*"
         FileOpener.share(context, uris, mime)
     } catch (e: Exception) {
         c.ops.message("Couldn't share: ${e.message}")
     }
 }
 
-/** Renders whichever action UI is active. [onChanged] runs after a change to the listing. */
+/**
+ * Renders whichever action UI is active. [onChanged] runs after a change to the listing.
+ * [shownFolder] is the folder the list behind the sheet shows; null for a list gathered from many
+ * folders (categories, search, a flattened folder), where a file offers "Show in folder".
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FileActionsHost(state: FileActionsState, onChanged: () -> Unit) {
+fun FileActionsHost(state: FileActionsState, onChanged: () -> Unit, shownFolder: FsLocation? = null) {
     val c = LocalAppContainer.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by c.settings.settings.collectAsStateWithLifecycle()
+    val nav = LocalNavigator.current
 
     state.sheet?.let { item ->
-        val fs = c.fileSystems[item.location]
-        ModalBottomSheet(
+        val fs = c.fileSystems.find(item.location.fsId) ?: return@let
+        AppBottomSheet(
             onDismissRequest = { state.sheet = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
@@ -132,22 +298,79 @@ fun FileActionsHost(state: FileActionsState, onChanged: () -> Unit) {
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 24.dp))
+                val rooted = rememberDeviceRooted()
+                val moduleZip by produceState(false, item.location, item.lastModified, rooted) { value = rooted && c.moduleZips.isModuleZip(item) }
                 fun act(block: () -> Unit) { state.sheet = null; block() }
+                if (item.location.parent.let { it != null && it != shownFolder }) {
+                    SheetAction(Icons.Rounded.FolderOpen, "Show in folder") { act { nav.reveal(item.location) } }
+                }
                 if (!item.isDirectory) {
                     SheetAction(Icons.AutoMirrored.Rounded.OpenInNew, "Open with") {
                         act { scope.launch { openItem(context, c, item, chooser = true) } }
                     }
-                    SheetAction(Icons.Rounded.Share, "Share") { act { scope.launch { shareItems(context, c, listOf(item)) } } }
+                    if (!fs.opensOnWeb(item)) {
+                        val current = settings.defaultApps[item.extension]
+                        SheetAction(
+                            Icons.Rounded.PushPin,
+                            if (current != null) "Always open with · ${current.describe(context)}" else "Always open with",
+                        ) {
+                            act { if (item.extension.isEmpty()) c.ops.message("Files without an extension can't have a default app") else state.alwaysOpen = item }
+                        }
+                        SheetAction(Icons.Rounded.EditNote, "Open as text") { act { nav.push(Route.TextEditor(item.location)) } }
+                    }
+                    if (item.kind == FileKind.Apk && !fs.isRemote) {
+                        SheetAction(Icons.Rounded.Android, "APK versions") { act { nav.push(Route.ApkVersions(item.location)) } }
+                    }
+                    if (moduleZip) {
+                        SheetAction(Icons.Rounded.Extension, "Module versions") { act { nav.push(Route.ModuleZipVersions(item.location)) } }
+                    }
                 }
-                SheetAction(Icons.Rounded.FileCopy, "Copy") { act { c.ops.copy(listOf(item)); c.ops.message("Pick a folder, then Paste") } }
-                SheetAction(Icons.AutoMirrored.Rounded.DriveFileMove, "Move") {
-                    act { c.ops.cut(listOf(item)); c.ops.message("Pick a folder, then Move here") }
+                SheetAction(Icons.Rounded.Share, if (item.isDirectory) "Share as zip" else "Share") {
+                    act { scope.launch { shareItems(context, c, listOf(item)) } }
+                }
+                if (!fs.opensOnWeb(item)) {
+                    SheetAction(Icons.Rounded.FolderZip, "Compress to zip") {
+                        act {
+                            val parent = item.location.parent ?: return@act
+                            val stem = if (item.isDirectory) item.name else item.name.substringBeforeLast('.').ifEmpty { item.name }
+                            c.ops.compress(listOf(item), parent, "$stem.zip")
+                        }
+                    }
+                }
+                SheetAction(Icons.Rounded.FileCopy, "Copy") { act { c.ops.copy(listOf(item)) } }
+                SheetAction(Icons.Rounded.ContentCut, "Cut") {
+                    act { c.ops.cut(listOf(item)) }
                 }
                 SheetAction(Icons.Rounded.DriveFileRenameOutline, "Rename") { act { state.rename = item } }
-                SheetAction(Icons.Rounded.Link, "Copy path") {
-                    act {
-                        context.getSystemService(ClipboardManager::class.java)
-                            .setPrimaryClip(ClipData.newPlainText("path", item.path))
+                if (fs is NetFileSystem) {
+                    SheetAction(Icons.Rounded.Link, "Copy address") {
+                        act {
+                            val n = fs.connection
+                            val scheme = if (n.type == NetType.Smb) "smb" else "sftp"
+                            val user = if (n.type == NetType.Sftp && n.username.isNotBlank()) "${n.username}@" else ""
+                            val port = if (n.port != n.type.defaultPort) ":${n.port}" else ""
+                            val share = if (n.type == NetType.Smb && n.share != null) "/${n.share}" else ""
+                            context.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("address", "$scheme://$user${n.host}$port$share${item.path}"))
+                        }
+                    }
+                } else if (fs.isRemote) {
+                    SheetAction(Icons.Rounded.Link, "Copy link") {
+                        act {
+                            scope.launch {
+                                val link = runCatching { fs.webLink(item.path) }.getOrNull()
+                                if (link == null) c.ops.message("Couldn't get a link for “${item.name}”")
+                                else context.getSystemService(ClipboardManager::class.java)
+                                    .setPrimaryClip(ClipData.newPlainText("link", link))
+                            }
+                        }
+                    }
+                } else {
+                    SheetAction(Icons.Rounded.Link, "Copy path") {
+                        act {
+                            context.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("path", item.path))
+                        }
                     }
                 }
                 SearchExclusionAction(item, settings.searchExcluded) { block -> act(block) }
@@ -160,8 +383,20 @@ fun FileActionsHost(state: FileActionsState, onChanged: () -> Unit) {
         }
     }
 
+    state.alwaysOpen?.let { item ->
+        DefaultAppSheet(item.extension, settings.defaultApps[item.extension], onDismiss = { state.alwaysOpen = null }) { choice ->
+            state.alwaysOpen = null
+            c.settings.setDefaultApp(item.extension, choice)
+            if (choice != null) {
+                c.ops.message(".${item.extension} files now open with ${choice.describe(context)}")
+                // Open it now with the new choice (the settings flow may not have it yet).
+                scope.launch { openWith(context, c, item, choice, nav) }
+            }
+        }
+    }
+
     state.properties?.let { item ->
-        PropertiesSheet(item, c.fileSystems[item.location], onDismiss = { state.properties = null }, onEditPermissions = {
+        PropertiesSheet(item, c.fileSystems.find(item.location.fsId) ?: return@let, onDismiss = { state.properties = null }, onEditPermissions = {
             state.properties = null; state.chmod = item
         })
     }
@@ -187,19 +422,33 @@ fun FileActionsHost(state: FileActionsState, onChanged: () -> Unit) {
     }
 
     state.delete?.let { items ->
+        val trash = c.fileSystems.find(items[0].location.fsId)?.deleteGoesToTrash == true
         AlertDialog(
             onDismissRequest = { state.delete = null },
             icon = { Icon(Icons.Rounded.Delete, null) },
-            title = { Text(if (items.size == 1) "Delete “${items[0].name}”?" else "Delete ${items.size} items?") },
+            title = {
+                Text(
+                    when {
+                        trash && items.size == 1 -> "Move “${items[0].name}” to trash?"
+                        trash -> "Move ${items.size} items to trash?"
+                        items.size == 1 -> "Delete “${items[0].name}”?"
+                        else -> "Delete ${items.size} items?"
+                    },
+                )
+            },
             text = {
                 val root = items.any { it.location.fsId == "root" }
                 Text(
-                    "This can't be undone." + if (root) " These are being deleted as root: system files can break your device." else "",
+                    when {
+                        trash -> "They go to the Google Drive trash, where they stay for 30 days before being deleted."
+                        root -> "This can't be undone. These are being deleted as root: system files can break your device."
+                        else -> "This can't be undone."
+                    },
                 )
             },
             confirmButton = {
                 TextButton(onClick = { state.delete = null; c.ops.delete(items) }) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                    Text(if (trash) "Move to trash" else "Delete", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = { TextButton(onClick = { state.delete = null }) { Text("Cancel") } },
@@ -232,14 +481,24 @@ private fun SearchExclusionAction(item: FileItem, excluded: List<FsLocation>, ac
     val covering = SearchExclusions.coveringOf(excluded, item.location)
     when {
         covering == null -> SheetAction(Icons.Rounded.SearchOff, "Exclude from search") {
-            act { c.settings.excludeFromSearch(listOf(item.location)); c.ops.message("“${item.name}” won't show up in search") }
+            act { c.settings.excludeFromSearch(listOf(item.location)); c.ops.message(excludedMessage(item.name, item.location)) }
         }
         SearchExclusions.same(covering, item.location) -> SheetAction(Icons.Rounded.Search, "Include in search") {
-            act { c.settings.includeInSearch(covering); c.ops.message("“${item.name}” shows up in search again") }
+            act { c.settings.includeInSearch(covering); c.ops.message(includedMessage(item.name, item.location)) }
         }
         else -> SheetAction(Icons.Rounded.SearchOff, "Excluded from search with “${covering.name}”", enabled = false) {}
     }
 }
+
+/** Said once something is excluded from search: on this device, the built-in categories leave it out too. */
+fun excludedMessage(name: String, location: FsLocation, inside: Boolean = false) = buildString {
+    append("“$name” won't show up in search")
+    if (SearchExclusions.isDevice(location.fsId)) append(" or the built-in categories")
+    if (inside) append(", except when you search inside it")
+}
+
+fun includedMessage(name: String, location: FsLocation) =
+    "“$name” shows up in search" + (if (SearchExclusions.isDevice(location.fsId)) " and categories" else "") + " again"
 
 @Composable
 private fun SheetAction(icon: ImageVector, label: String, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
@@ -278,7 +537,7 @@ private fun PropertiesSheet(item: FileItem, fs: FileSystem, onDismiss: () -> Uni
             folderSize = "${Format.size(bytes)} · $files files, $dirs folders"
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 16.dp),
         ) {
@@ -326,6 +585,8 @@ fun NameDialog(
     initial: String,
     confirm: String,
     selectStem: Boolean = false,
+    /** Says whether a name is already used here; the dialog then shows "Already exists". */
+    taken: (String) -> Boolean = { false },
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
@@ -333,7 +594,8 @@ fun NameDialog(
     var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, stemEnd))) }
     val focus = remember { FocusRequester() }
     val name = value.text.trim()
-    val valid = name.isNotEmpty() && '/' !in name && name != "." && name != ".."
+    val exists = taken(name)
+    val valid = name.isNotEmpty() && '/' !in name && name != "." && name != ".." && !exists
     LaunchedEffect(Unit) { focus.requestFocus() }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -345,7 +607,9 @@ fun NameDialog(
                 singleLine = true,
                 label = { Text("Name") },
                 isError = name.isNotEmpty() && !valid,
+                supportingText = if (exists) ({ Text("Already exists") }) else null,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (valid) onConfirm(name) }),
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
             )
         },

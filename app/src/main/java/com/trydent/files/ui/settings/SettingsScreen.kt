@@ -1,6 +1,18 @@
 package com.trydent.files.ui.settings
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material3.Icon
+import com.trydent.files.core.cloud.drive.DriveFileSystem
+import com.trydent.files.core.settings.BackupSummary
+import com.trydent.files.ui.LocalNavigator
+import com.trydent.files.ui.Route
+import kotlinx.serialization.json.JsonObject
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -11,6 +23,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.runtime.snapshotFlow
+import com.trydent.files.core.net.NetType
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
@@ -54,7 +73,6 @@ import com.trydent.files.core.root.RootDialog
 import com.trydent.files.core.root.RootState
 import com.trydent.files.ui.root.sourceText
 import com.trydent.files.core.settings.ThemeMode
-import com.trydent.files.ui.components.ExclusionsDialog
 import com.trydent.files.ui.components.GroupCard
 import com.trydent.files.ui.components.GroupRow
 import com.trydent.files.ui.components.SectionHeader
@@ -66,6 +84,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Category
+import com.trydent.files.core.storage.CategoryLayout
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Memory
@@ -97,10 +117,40 @@ fun SettingsScreen() {
     var access by remember { mutableStateOf(c.storage.hasAllFilesAccess) }
     var rootInfo by remember { mutableStateOf<String?>(null) }
     var sortDialog by remember { mutableStateOf(false) }
-    var exclusionsDialog by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val sectionAt = remember { HashMap<String, Int>() }
+    val connections by c.network.connections.collectAsStateWithLifecycle()
+    val netStatus by c.index.networkStatus.collectAsStateWithLifecycle()
+    val driveAccounts by c.drive.accounts.collectAsStateWithLifecycle()
+    var resetCategoriesDialog by remember { mutableStateOf(false) }
     val folderOrders by c.folderSort.orders.collectAsStateWithLifecycle()
     val indexStatus by c.index.status.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val nav = LocalNavigator.current
+    var importing by remember { mutableStateOf<Pair<JsonObject, BackupSummary>?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) scope.launch {
+            runCatching { c.backup.export(uri) }
+                .onSuccess { c.ops.message("Settings exported") }
+                .onFailure { c.ops.message("Couldn't export: ${it.message}") }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            runCatching { c.backup.read(uri) }
+                .onSuccess { importing = it }
+                .onFailure { c.ops.message(it.message ?: "Couldn't read the file") }
+        }
+    }
+
+    // Sent here to a section (search's "Manage"): scroll to it once the list is laid out.
+    val target = nav.settingsSection
+    LaunchedEffect(target) {
+        if (target == null) return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+        sectionAt[target]?.let { listState.animateScrollToItem(it) }
+        nav.settingsSection = null
+    }
 
     LifecycleResumeEffect(Unit) {
         access = c.storage.hasAllFilesAccess
@@ -129,11 +179,16 @@ fun SettingsScreen() {
         },
     ) { pad ->
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize().widthIn(max = 960.dp),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding(), bottom = 96.dp),
         ) {
-            item { SectionHeader("Appearance") }
-            item {
+            // Counted as they're added, so a section can be scrolled to by name.
+            var n = 0
+            fun section(title: String) { sectionAt[title.lowercase()] = n++; item(key = title) { SectionHeader(title) } }
+            fun row(content: @Composable LazyItemScope.() -> Unit) { n++; item(content = content) }
+            section("Appearance")
+            row {
                 GroupCard {
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(6.dp)) {
                         Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -166,8 +221,24 @@ fun SettingsScreen() {
                 }
             }
 
-            item { SectionHeader("Browsing") }
-            item {
+            section("Home")
+            row {
+                GroupCard {
+                    val changed = s.categoryOrder != null && s.categoryOrder != CategoryLayout.defaultKeys
+                    GroupRow(
+                        "Reset categories", Icons.Rounded.Category, Accent.Purple.tone(),
+                        subtitle = when {
+                            !changed -> "The standard 8. Long-press a category on Home to change them"
+                            s.categories.isEmpty() -> "Hidden on Home. Tap to bring back the standard 8"
+                            else -> "Changed (${s.categories.size} on Home). Tap for the standard 8 in their usual order"
+                        },
+                        onClick = { if (changed) resetCategoriesDialog = true else c.ops.message("Categories are already the standard ones") },
+                    )
+                }
+            }
+
+            section("Browsing")
+            row {
                 GroupCard {
                     GroupRow(
                         "Show hidden files", Icons.Rounded.Visibility, Accent.Blue.tone(),
@@ -200,8 +271,27 @@ fun SettingsScreen() {
                 }
             }
 
-            item { SectionHeader("Search") }
-            item {
+            section("Opening files")
+            row {
+                GroupCard {
+                    val builtIns = listOfNotNull(
+                        "pictures".takeIf { s.builtInViewer }, "PDFs".takeIf { s.pdfViewer }, "audio".takeIf { s.audioPlayer }, "video".takeIf { s.videoPlayer }, "text".takeIf { s.textEditor },
+                    )
+                    GroupRow(
+                        "Default apps and viewers", Icons.AutoMirrored.Rounded.OpenInNew, Accent.Green.tone(),
+                        subtitle = (if (builtIns.isEmpty()) "Built-in viewers off" else "Built-in viewers for " + builtIns.joinToString(", ")) +
+                            "\n" + when (s.defaultApps.size) {
+                                0 -> "No default apps set"
+                                1 -> "1 file type has a default app"
+                                else -> "${s.defaultApps.size} file types have a default app"
+                            },
+                        onClick = { nav.push(Route.DefaultApps) },
+                    )
+                }
+            }
+
+            section("Search")
+            row {
                 GroupCard {
                     val idx = indexStatus
                     GroupRow(
@@ -231,19 +321,50 @@ fun SettingsScreen() {
                                 )
                             },
                         )
+                        // Network locations: each indexed on its own, if the user wants.
+                        connections.forEach { conn ->
+                            val on = conn.fsId in s.searchIndexNetwork
+                            GroupRow(
+                                "Index ${conn.name}",
+                                if (conn.type == NetType.Smb) Icons.Rounded.Lan else Icons.Rounded.Terminal,
+                                if (conn.type == NetType.Smb) Accent.Teal.tone() else Accent.Purple.tone(),
+                                subtitle = networkIndexText(on, netStatus[conn.fsId]),
+                                onClick = { c.settings.setSearchIndexNetwork(conn.fsId, !on) },
+                                trailing = { Switch(checked = on, onCheckedChange = { c.settings.setSearchIndexNetwork(conn.fsId, it) }) },
+                            )
+                        }
+                        // Google Drive: My Drive, read whole in a few requests. "Shared with me" is still asked of Drive.
+                        driveAccounts.forEach { a ->
+                            val id = DriveFileSystem.idFor(a.email)
+                            val on = id in s.searchIndexNetwork
+                            GroupRow(
+                                if (driveAccounts.size > 1) "Index Google Drive (${a.email})" else "Index Google Drive",
+                                Icons.Rounded.Cloud,
+                                Accent.Blue.tone(),
+                                subtitle = networkIndexText(
+                                    on, netStatus[id],
+                                    off = "Off. Search asks Drive each time, which is slower and only matches the starts of words",
+                                    what = "My Drive: ",
+                                ),
+                                onClick = { c.settings.setSearchIndexNetwork(id, !on) },
+                                trailing = { Switch(checked = on, onCheckedChange = { c.settings.setSearchIndexNetwork(id, it) }) },
+                            )
+                        }
                         GroupRow(
                             "Update index now", Icons.Rounded.Refresh, Accent.Blue.tone(),
-                            subtitle = "It also updates by itself: when you search, and every few hours",
-                            onClick = { scope.launch { c.index.refresh() } },
+                            subtitle = if (netStatus.isNotEmpty())
+                                "Every folder, network and Drive ones too. It also updates by itself: when you search, and every few hours"
+                            else "It also updates by itself: when you search, and every few hours",
+                            onClick = { c.index.refreshAll() },
                         )
                     }
                     GroupRow(
                         "Excluded from search", Icons.Rounded.SearchOff, Accent.Slate.tone(),
-                        subtitle = s.searchExcluded.let { ex ->
-                            if (ex.isEmpty()) "Nothing. Exclude a file or folder from its ⋮ menu"
-                            else "${ex.size} · " + ex.take(3).joinToString(", ") { it.name } + if (ex.size > 3) "…" else ""
+                        subtitle = s.searchExcluded.size.let { n ->
+                            if (n == 0) "Nothing. Exclude a file or folder from its ⋮ menu"
+                            else if (n == 1) "1 file or folder" else "$n files and folders"
                         },
-                        onClick = { exclusionsDialog = true },
+                        onClick = { nav.push(Route.SearchExclusions) },
                     )
                     GroupRow(
                         "Clear recent searches", Icons.Rounded.History, Accent.Slate.tone(),
@@ -253,8 +374,8 @@ fun SettingsScreen() {
                 }
             }
 
-            item { SectionHeader("Access") }
-            item {
+            section("Access")
+            row {
                 GroupCard {
                     GroupRow(
                         "All files access", Icons.Rounded.FolderSpecial,
@@ -306,8 +427,24 @@ fun SettingsScreen() {
                 }
             }
 
-            item { SectionHeader("About") }
-            item {
+            section("Backup and restore")
+            row {
+                GroupCard {
+                    GroupRow(
+                        "Export settings", Icons.Rounded.Upload, Accent.Blue.tone(),
+                        subtitle = "Save your settings, categories, default apps and connections to a file. Passwords aren't included",
+                        onClick = { exportLauncher.launch(c.backup.fileName()) },
+                    )
+                    GroupRow(
+                        "Import settings", Icons.Rounded.Download, Accent.Teal.tone(),
+                        subtitle = "Restore from an exported file, on this phone or another",
+                        onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                    )
+                }
+            }
+
+            section("About")
+            row {
                 GroupCard {
                     GroupRow(
                         "Trydent Files", Icons.Rounded.Info, Accent.Blue.tone(),
@@ -315,14 +452,66 @@ fun SettingsScreen() {
                     )
                     GroupRow(
                         "Open source libraries", Icons.Rounded.Contrast, Accent.Slate.tone(),
-                        subtitle = "Jetpack Compose, Material 3, libsu, Coil",
+                        subtitle = "Jetpack Compose, Material 3, libsu, Coil, telephoto, smbj, sshj, BouncyCastle, Markdown renderer",
                     )
                 }
             }
         }
     }
 
-    if (exclusionsDialog) ExclusionsDialog(onDismiss = { exclusionsDialog = false })
+    importing?.let { (doc, sum) ->
+        AlertDialog(
+            onDismissRequest = { importing = null },
+            icon = { Icon(Icons.Rounded.Download, null) },
+            title = { Text("Import these settings?") },
+            text = {
+                Text(
+                    buildString {
+                        append("Exported")
+                        sum.exportedAt?.let { append(" ${Format.dateTime(it)}") }
+                        sum.appVersion?.let { append(" from version $it") }
+                        append(".\n\n")
+                        append("${sum.settings} settings")
+                        if (sum.defaultApps > 0) append(", ${sum.defaultApps} default apps")
+                        if (sum.customCategories > 0) append(", ${sum.customCategories} custom categories")
+                        if (sum.folderSorts > 0) append(", ${sum.folderSorts} folder sort orders")
+                        if (sum.connections > 0) append(", ${sum.connections} network connections (enter their passwords again)")
+                        append(".\n\nThey replace your current settings. Root access and recent searches stay as they are.")
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    importing = null
+                    scope.launch {
+                        runCatching { c.backup.import(doc) }
+                            .onSuccess { c.ops.message("Settings imported") }
+                            .onFailure { c.ops.message("Couldn't import: ${it.message}") }
+                    }
+                }) { Text("Import") }
+            },
+            dismissButton = { TextButton(onClick = { importing = null }) { Text("Cancel") } },
+        )
+    }
+    if (resetCategoriesDialog) AlertDialog(
+        onDismissRequest = { resetCategoriesDialog = false },
+        title = { Text("Reset categories?") },
+        text = {
+            Text(
+                "Home shows the 8 standard categories again, in their usual order." +
+                    if (s.customCategories.isEmpty()) ""
+                    else " Your own categories leave Home but are kept: long-press a category, then Add, to show them again.",
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                resetCategoriesDialog = false
+                c.settings.resetCategories()
+                c.ops.message("Categories reset")
+            }) { Text("Reset") }
+        },
+        dismissButton = { TextButton(onClick = { resetCategoriesDialog = false }) { Text("Cancel") } },
+    )
     if (sortDialog) DefaultSortDialog(s.defaultSort, onDismiss = { sortDialog = false }) {
         c.settings.setDefaultSort(it); sortDialog = false
     }
@@ -366,3 +555,23 @@ private fun DefaultSortDialog(current: SortSpec, onDismiss: () -> Unit, onPick: 
     )
 }
 
+/** A network location's line under Settings › Search. */
+private fun networkIndexText(
+    on: Boolean,
+    st: IndexStatus?,
+    off: String = "Off. Searching everywhere reads it folder by folder, which is slow on a big share",
+    what: String = "",
+): String = when {
+    !on -> off
+    st is IndexStatus.Building -> (if (st.first) "Indexing… " else "Updating… ") + "${"%,d".format(st.entries)} files and folders"
+    st is IndexStatus.Ready -> buildString {
+        append("$what${"%,d".format(st.files)} files, ${"%,d".format(st.dirs)} folders · ${Format.size(st.bytes)}")
+        // Two lines show: a problem takes the second.
+        val problem = st.problem
+        if (problem != null) append("\nCouldn't update (last read ${Format.date(st.builtAt)}): $problem")
+        else append("\nUpdated ${Format.date(st.builtAt)}")
+        if (st.truncated) append(" · stopped at its size limit: exclude big folders you don't search to fit the rest")
+    }
+    st is IndexStatus.Failed -> "Couldn't index: ${st.message}"
+    else -> "Starting…"
+}

@@ -1,0 +1,347 @@
+package com.trydent.files.core.storage
+
+import android.content.ContentResolver
+import android.content.Context
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.compose.runtime.Immutable
+import com.trydent.files.core.root.RootManager
+import com.trydent.files.core.search.SearchExclusions
+import com.trydent.files.core.vfs.FileItem
+import com.trydent.files.core.vfs.FileSystems
+import com.trydent.files.core.vfs.FsLocation
+import com.trydent.files.core.vfs.LocalFileSystem
+import com.trydent.files.core.vfs.RootFileSystem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import java.io.File
+
+enum class Category {
+    Downloads, Images, Videos, Audio, Documents, Apps,
+    /** Screenshots folders on any volume (Pictures/Screenshots, DCIM/Screenshots). */
+    Screenshots,
+    /** The camera roll: photos and videos under DCIM, screenshots aside. */
+    Camera;
+
+    /** Shown as pictures (a grid, opened in the photo viewer) rather than as files. */
+    val isGallery: Boolean get() = this == Images || this == Videos || this == Screenshots || this == Camera
+
+    val emptyText: String
+        get() = when (this) {
+            Camera -> "No camera photos found"
+            else -> "No ${name.lowercase()} found"
+        }
+
+    /**
+     * The folder behind the category, if it has one: where "Open folder" goes and where a search
+     * from it looks. Screenshots: whichever folder exists on internal storage.
+     */
+    fun folder(): FsLocation? {
+        fun pub(dir: String, sub: String? = null) =
+            Environment.getExternalStoragePublicDirectory(dir).let { if (sub == null) it else File(it, sub) }
+        val dir = when (this) {
+            Downloads -> pub(Environment.DIRECTORY_DOWNLOADS)
+            Camera -> pub(Environment.DIRECTORY_DCIM, "Camera")
+            Screenshots -> listOf(
+                pub(Environment.DIRECTORY_PICTURES, "Screenshots"),
+                pub(Environment.DIRECTORY_DCIM, "Screenshots"),
+            ).firstOrNull { it.isDirectory } ?: return null
+            else -> return null
+        }
+        return FsLocation(LocalFileSystem.ID, dir.path)
+    }
+}
+
+/**
+ * A category the user made: some folders under a name and icon they chose. It opens as its folder
+ * (or, with several, as the list of them), shown as it is on disk, or with [flat] as every file in
+ * them, subfolders' too.
+ */
+@Immutable
+@Serializable
+data class CustomCategory(
+    val id: String,
+    val name: String,
+    /** A key of the icon catalog (ui/category/CategoryLook.kt); an unknown key shows a folder. */
+    val icon: String,
+    val folders: List<FsLocation>,
+    /** Opens as one list of every file inside, instead of as its folders. */
+    val flat: Boolean = false,
+)
+
+/** Matching folders to the custom categories that keep them. */
+object CategoryFolders {
+    /**
+     * The folder a category keeps for [location]. Shared storage opened as root counts as storage,
+     * which MediaStore lists at once instead of a walk through the root process.
+     */
+    fun normalize(location: FsLocation, primaryPath: String): FsLocation {
+        val path = location.path.trimEnd('/').ifEmpty { "/" }
+        val shared = path == primaryPath || path.startsWith("$primaryPath/")
+        return FsLocation(if (location.fsId == RootFileSystem.ID && shared) LocalFileSystem.ID else location.fsId, path)
+    }
+
+    /** The category that keeps [location] among its folders. */
+    fun containing(custom: List<CustomCategory>, location: FsLocation, primaryPath: String): CustomCategory? {
+        val f = normalize(location, primaryPath)
+        return custom.firstOrNull { c -> c.folders.any { normalize(it, primaryPath) == f } }
+    }
+
+    /** The category that is just [location]: browsing that folder is browsing the category. */
+    fun single(custom: List<CustomCategory>, location: FsLocation, primaryPath: String): CustomCategory? {
+        val f = normalize(location, primaryPath)
+        return custom.firstOrNull { c -> c.folders.singleOrNull()?.let { normalize(it, primaryPath) } == f }
+    }
+}
+
+/** What a category lists. Equal sources list the same files. */
+sealed interface CategorySource {
+    data class Builtin(val category: Category) : CategorySource
+
+    /** Some folders, as they are on disk; [flat]: every file inside them. */
+    data class Folders(val folders: List<FsLocation>, val flat: Boolean = false) : CategorySource {
+        /** Some folders are only reachable as root (outside shared storage). */
+        val needsRoot: Boolean get() = folders.any { it.fsId == RootFileSystem.ID }
+    }
+}
+
+/** A tile among the Home categories: a built-in category or one the user made. */
+@Immutable
+sealed interface CategoryRef {
+    /** How the Home order names it: the built-in's name, or "custom:<id>". */
+    val key: String
+    val title: String
+    val source: CategorySource
+
+    data class Builtin(val category: Category) : CategoryRef {
+        override val key: String get() = category.name
+        override val title: String get() = category.name
+        override val source: CategorySource get() = CategorySource.Builtin(category)
+    }
+
+    data class Custom(val custom: CustomCategory) : CategoryRef {
+        override val key: String get() = keyOf(custom.id)
+        override val title: String get() = custom.name
+        override val source: CategorySource get() = CategorySource.Folders(custom.folders, custom.flat)
+    }
+
+    companion object {
+        fun keyOf(customId: String) = "custom:$customId"
+    }
+}
+
+object CategoryLayout {
+    /** Home's categories until the user changes them, in this order. */
+    val defaults = listOf(
+        Category.Camera, Category.Screenshots, Category.Downloads, Category.Images,
+        Category.Videos, Category.Audio, Category.Documents, Category.Apps,
+    )
+    val defaultKeys = defaults.map { it.name }
+
+    /** What Home shows, in order. [order] null: the default; keys of deleted categories are skipped. */
+    fun shown(order: List<String>?, custom: List<CustomCategory>): List<CategoryRef> {
+        val customs = custom.associateBy { CategoryRef.keyOf(it.id) }
+        return (order ?: defaultKeys).distinct().mapNotNull { k ->
+            customs[k]?.let(CategoryRef::Custom)
+                ?: Category.entries.firstOrNull { it.name == k }?.let(CategoryRef::Builtin)
+        }
+    }
+}
+
+/**
+ * What a Home tile says. A built-in category, or a flat custom one: its files. Any other custom one:
+ * what its folder holds at the top ([count]), or how many folders it has ([folders] over 1). In
+ * [bytes], everything inside.
+ */
+data class CategoryStats(val count: Int, val bytes: Long, val needsRoot: Boolean = false, val folders: Int = 0)
+
+/**
+ * Google-Files-style categories, from MediaStore (sees everything with "All files access").
+ * For custom categories' sizes, root folders (outside shared storage, which MediaStore doesn't
+ * index) are walked through the root file service instead.
+ */
+class CategoryRepository(
+    private val context: Context,
+    private val fileSystems: FileSystems,
+    private val root: RootManager,
+    /** What the user keeps out of search: the built-in categories leave it out too. */
+    private val excluded: () -> List<FsLocation> = { emptyList() },
+) {
+    private val resolver: ContentResolver get() = context.contentResolver
+    private val filesUri = MediaStore.Files.getContentUri("external")
+
+    @Suppress("DEPRECATION")
+    private val dataCol = MediaStore.MediaColumns.DATA
+
+    private val docMimes = listOf(
+        "application/pdf", "application/msword", "application/rtf", "text/plain", "text/csv",
+        "application/epub+zip", "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.oasis.opendocument.text", "application/vnd.oasis.opendocument.spreadsheet",
+        "application/vnd.oasis.opendocument.presentation",
+    )
+
+    private val mediaType = MediaStore.Files.FileColumns.MEDIA_TYPE
+    private val image = "${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE}"
+    private val video = "${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO}"
+
+    /** Null: nothing to list (no folder on this device's storage). */
+    private fun selection(source: CategorySource, showHidden: Boolean): Pair<String, Array<String>>? = when (source) {
+        is CategorySource.Folders -> inFolders(source.folders, showHidden)
+        is CategorySource.Builtin -> builtin(source.category, showHidden)?.let(::withoutExcluded)
+    }
+
+    private fun builtin(category: Category, showHidden: Boolean): Pair<String, Array<String>>? = when (category) {
+        Category.Images -> "$mediaType=?" to arrayOf(image)
+        // Paths, not RELATIVE_PATH: that column only exists from Android 10. LIKE ignores ASCII case.
+        Category.Screenshots -> "$mediaType=? AND $dataCol LIKE ?" to arrayOf(image, "%/Screenshots/%")
+        Category.Camera -> "$mediaType IN (?,?) AND $dataCol LIKE ? AND $dataCol NOT LIKE ?" to
+            arrayOf(image, video, "%/DCIM/%", "%/DCIM/Screenshots/%")
+        Category.Videos -> "$mediaType=?" to arrayOf(video)
+        Category.Audio -> "$mediaType=?" to arrayOf("${MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO}")
+        Category.Documents ->
+            "${MediaStore.MediaColumns.MIME_TYPE} IN (${docMimes.joinToString { "?" }})" to docMimes.toTypedArray()
+        Category.Apps -> "(${MediaStore.MediaColumns.MIME_TYPE}=? OR $dataCol LIKE ?)" to
+            arrayOf("application/vnd.android.package-archive", "%.apk")
+        Category.Downloads -> inFolders(listOfNotNull(Category.Downloads.folder()), showHidden)
+    }
+
+    /**
+     * [sel] without the files and folders excluded from search. Only built-in categories: a custom
+     * category's folders are the user's own pick, shown whole even when excluded.
+     */
+    private fun withoutExcluded(sel: Pair<String, Array<String>>): Pair<String, Array<String>> {
+        val paths = excluded().filter { SearchExclusions.isDevice(it.fsId) }.map { SearchExclusions.clean(it.path) }.distinct()
+        if (paths.isEmpty()) return sel
+        val clauses = paths.joinToString(" AND ") { "($dataCol != ? AND $dataCol NOT LIKE ? ESCAPE '\\')" }
+        val args = paths.flatMap { listOf(it, escapeLike(it.trimEnd('/')) + "/%") }
+        return "(${sel.first}) AND $clauses" to (sel.second + args)
+    }
+
+    /**
+     * Files anywhere inside [folders], as Browse would show them: MediaStore also lists the folders
+     * themselves, and hidden files, which only count when the user shows hidden files.
+     */
+    private fun inFolders(folders: List<FsLocation>, showHidden: Boolean): Pair<String, Array<String>>? {
+        val dirs = folders.filter { it.fsId == LocalFileSystem.ID }.map { it.path.trimEnd('/') }.filter { it.isNotEmpty() }.distinct()
+        if (dirs.isEmpty()) return null
+        val args = arrayListOf(FORMAT_FOLDER)
+        val like = "$dataCol LIKE ? ESCAPE '\\'"
+        val notLike = "$dataCol NOT LIKE ? ESCAPE '\\'"
+        val within = dirs.joinToString(" OR ") { dir ->
+            val d = escapeLike(dir)
+            args += "$d/%"
+            if (showHidden) like
+            else {
+                // A hidden name anywhere below the chosen folder (the folder itself may be a hidden one).
+                args += "$d/.%"
+                args += "$d/%/.%"
+                "($like AND $notLike AND $notLike)"
+            }
+        }
+        return "format!=? AND ($within)" to args.toTypedArray()
+    }
+
+    private fun escapeLike(s: String) = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    suspend fun stats(source: CategorySource, showHidden: Boolean): CategoryStats = withContext(Dispatchers.IO) {
+        val media = selection(source, showHidden)?.let { (sel, args) ->
+            runCatching {
+                resolver.query(filesUri, arrayOf(MediaStore.MediaColumns.SIZE), sel, args, null)?.use { cur ->
+                    var bytes = 0L
+                    while (cur.moveToNext()) bytes += cur.getLong(0)
+                    CategoryStats(cur.count, bytes)
+                }
+            }.getOrNull()
+        } ?: CategoryStats(0, 0)
+        val folders = (source as? CategorySource.Folders)?.folders ?: return@withContext media
+        val needsRoot = source.needsRoot && !root.isGranted
+        val walked = if (needsRoot) emptyList() else walk(walkedFolders(source), showHidden)
+        if (source.flat) return@withContext CategoryStats(media.count + walked.size, media.bytes + walked.sumOf { it.size }, needsRoot)
+        // What opening it shows: the folder's own items, or the folders themselves.
+        val top = if (folders.size == 1) {
+            if (needsRoot) 0
+            else runCatching { fileSystems[folders[0]].list(folders[0].path).count { showHidden || !it.isHidden } }
+                .getOrElse { if (it is CancellationException) throw it; 0 }
+        } else folders.size
+        CategoryStats(top, media.bytes + walked.sumOf { it.size }, needsRoot, folders.size)
+    }
+
+    /**
+     * The category's files, newest first. For folders, every file inside them, however deep (a
+     * flat category); root folders only once root is granted.
+     */
+    suspend fun items(source: CategorySource, showHidden: Boolean): List<FileItem> = withContext(Dispatchers.IO) {
+        val out = ArrayList<FileItem>()
+        selection(source, showHidden)?.let { (sel, args) ->
+            val projection = arrayOf(
+                dataCol, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.MIME_TYPE,
+            )
+            resolver.query(filesUri, projection, sel, args, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { cur ->
+                while (cur.moveToNext()) {
+                    val path = cur.getString(0) ?: continue
+                    out += FileItem(
+                        location = FsLocation(LocalFileSystem.ID, path),
+                        isDirectory = false,
+                        size = cur.getLong(1),
+                        lastModified = cur.getLong(2) * 1000L,
+                        mimeType = cur.getString(3),
+                    )
+                }
+            }
+        }
+        val walked = walkedFolders(source)
+        if (walked.isEmpty() || !root.isGranted) return@withContext out
+        (out + walk(walked, showHidden)).sortedByDescending { it.lastModified }
+    }
+
+    /** A custom category's folders that MediaStore can't list: those on the root file system. */
+    private fun walkedFolders(source: CategorySource): List<FsLocation> =
+        (source as? CategorySource.Folders)?.folders.orEmpty().filter { it.fsId == RootFileSystem.ID }.distinct()
+
+    /**
+     * Every file under [folders], however deep, as Browse would show them: hidden names below a
+     * chosen folder only when hidden files show. Doesn't follow links to folders. Bounded in files
+     * and time, for a folder like / that holds the whole device.
+     */
+    private suspend fun walk(folders: List<FsLocation>, showHidden: Boolean): List<FileItem> {
+        val out = LinkedHashMap<FsLocation, FileItem>()
+        val deadline = System.nanoTime() + WALK_BUDGET_NS
+        for (top in folders) {
+            val fs = fileSystems.find(top.fsId) ?: continue
+            val stack = ArrayDeque<String>().apply { add(top.path) }
+            while (stack.isNotEmpty()) {
+                if (out.size >= MAX_WALKED || System.nanoTime() > deadline) return out.values.toList()
+                currentCoroutineContext().ensureActive()
+                val kids = try {
+                    fs.list(stack.removeLast())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    continue
+                }
+                for (k in kids) {
+                    if (!showHidden && k.isHidden) continue
+                    when {
+                        k.isDirectory -> if (!k.isSymlink) stack.add(k.path)
+                        else -> out.putIfAbsent(k.location, k)
+                    }
+                }
+            }
+        }
+        return out.values.toList()
+    }
+
+    private companion object {
+        /** MediaStore's "format" of a folder row (MTP's association). */
+        const val FORMAT_FOLDER = "12289"
+        const val MAX_WALKED = 50_000
+        const val WALK_BUDGET_NS = 20_000_000_000L
+    }
+}

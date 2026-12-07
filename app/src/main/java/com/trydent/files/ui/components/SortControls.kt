@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.trydent.files.core.settings.SortBy
 import com.trydent.files.core.settings.SortSpec
+import com.trydent.files.core.util.Format
 import com.trydent.files.core.vfs.FileItem
 
 fun sortFiles(items: List<FileItem>, spec: SortSpec, foldersFirst: Boolean): List<FileItem> {
@@ -47,6 +48,25 @@ fun sortFiles(items: List<FileItem>, spec: SortSpec, foldersFirst: Boolean): Lis
     if (spec.descending) cmp = cmp.reversed()
     if (foldersFirst) cmp = compareBy<FileItem> { !it.isDirectory }.then(cmp)
     return items.sortedWith(cmp)
+}
+
+/**
+ * What the fast scroller's bubble says for an item, by what the list is sorted on: the first
+ * letter of its name, its date, its size, or its type.
+ */
+fun sortScrollLabel(spec: SortSpec): (FileItem) -> String = when (spec.by) {
+    SortBy.Name -> { item ->
+        val ch = item.name.firstOrNull()
+        when {
+            ch == null -> "#"
+            ch.isLetter() -> ch.uppercase()
+            ch.isDigit() -> "#"
+            else -> ch.toString()
+        }
+    }
+    SortBy.Date -> { item -> Format.dateHeading(item.lastModified) }
+    SortBy.Size -> { item -> if (item.isDirectory) Format.items(item.childCount ?: 0) else Format.size(item.size) }
+    SortBy.Type -> { item -> if (item.isDirectory) "Folder" else item.extension.uppercase().ifEmpty { "No type" } }
 }
 
 private val SortBy.icon: ImageVector

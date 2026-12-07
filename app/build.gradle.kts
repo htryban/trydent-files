@@ -62,7 +62,12 @@ android {
     }
 
     packaging {
-        resources.excludes += setOf("META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/OSGI-INF/MANIFEST.MF")
+        resources.excludes += setOf(
+            "META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+            // smbj, sshj and BouncyCastle each ship their own copies of these.
+            "META-INF/versions/**/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*",
+            "META-INF/INDEX.LIST", "META-INF/BCKEY.*",
+        )
     }
 }
 
@@ -87,8 +92,27 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.coil.compose)
     implementation(libs.coil.video)
+    implementation(libs.coil.gif)
+    implementation(libs.telephoto.zoomable.image.coil3)
+    implementation(libs.telephoto.flick)
+    implementation(libs.markdown.renderer.m3)
+    // Audio player: ExoPlayer in a MediaSessionService (notification, lock screen, headset buttons).
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.session)
+    implementation(libs.media3.ui.compose)
     implementation(libs.libsu.core)
     implementation(libs.libsu.service)
     implementation(libs.libsu.nio)
+    implementation(libs.play.services.auth)
+    implementation(libs.kotlinx.coroutines.play.services)
+    // Network shares: SMB (smbj + share listing), SFTP (sshj), the full BouncyCastle sshj needs.
+    implementation(libs.smbj)
+    implementation(libs.smbj.dcerpc)
+    implementation(libs.sshj)
+    implementation(libs.bouncycastle.prov)
+    implementation(libs.bouncycastle.pkix)
+    implementation(libs.slf4j.nop)
+    // Module zip cleanup: reading XZ-packed module.prop entries.
+    implementation(libs.xz)
     debugImplementation(libs.compose.ui.tooling)
 }

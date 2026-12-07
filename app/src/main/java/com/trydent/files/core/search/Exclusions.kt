@@ -48,8 +48,9 @@ object SearchExclusions {
     fun devicePaths(all: List<FsLocation>): Set<String> = all.filter { isDevice(it.fsId) }.mapTo(HashSet()) { clean(it.path) }
 
     fun encode(l: FsLocation) = "${l.fsId}:${l.path}"
+    /** Splits at the first ":/": a path starts with '/', and an id may have a colon of its own ("smb:7cadc039"). */
     fun decode(s: String): FsLocation? {
-        val i = s.indexOf(':')
+        val i = s.indexOf(":/").takeIf { it > 0 } ?: s.indexOf(':')
         if (i <= 0 || i == s.lastIndex) return null
         return FsLocation(s.substring(0, i), s.substring(i + 1))
     }

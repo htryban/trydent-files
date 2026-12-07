@@ -1,6 +1,7 @@
 package com.trydent.files
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -10,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.trydent.files.ui.AppRoot
+import com.trydent.files.ui.video.VideoPip
 import com.trydent.files.ui.theme.TrydentTheme
 
 class MainActivity : ComponentActivity() {
@@ -19,6 +21,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         applyDebugExtras(intent)
+        expandAudioIfAsked(intent)
         setContent {
             val settings by container.settings.settings.collectAsStateWithLifecycle()
             TrydentTheme(settings.themeMode, settings.dynamicColor, settings.pureBlack) {
@@ -32,6 +35,32 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         applyDebugExtras(intent)
+        expandAudioIfAsked(intent)
+    }
+
+    // Picture-in-picture for the video player (see ui/video/VideoPip.kt).
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        VideoPip.onUserLeaveHint(this, (application as TrydentApp).container.video)
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        VideoPip.onModeChanged(this, (application as TrydentApp).container.video, isInPictureInPictureMode)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        VideoPip.onStop(this, (application as TrydentApp).container.video)
+    }
+
+    /** The media notification opens the app with the full audio player. */
+    private fun expandAudioIfAsked(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_EXPAND_AUDIO, false) == true) (application as TrydentApp).container.audio.let { if (it.active) it.expanded = true }
+    }
+
+    companion object {
+        const val EXTRA_EXPAND_AUDIO = "expand_audio"
     }
 
     /**

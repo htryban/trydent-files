@@ -1,5 +1,7 @@
 package com.trydent.files.core.ops
 
+import com.trydent.files.core.util.Zipper
+import com.trydent.files.core.vfs.Abortable
 import com.trydent.files.core.vfs.FileItem
 import com.trydent.files.core.vfs.FileSystem
 import com.trydent.files.core.vfs.FileSystems
@@ -9,6 +11,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,10 +20,14 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.coroutines.coroutineContext
 
 data class ClipState(val items: List<FileItem>, val cut: Boolean)
+
+/** What a clipboard holds, folders' contents included. */
+data class ClipSummary(val folders: Int, val files: Int, val bytes: Long)
 
 data class OpProgress(
     val title: String,
@@ -43,6 +51,32 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
     private val _clipboard = MutableStateFlow<ClipState?>(null)
     val clipboard: StateFlow<ClipState?> = _clipboard.asStateFlow()
 
+    private val _clipSummary = MutableStateFlow<ClipSummary?>(null)
+    /** Counted once per clipboard, off the main thread; null while counting (or when it's empty). */
+    val clipSummary: StateFlow<ClipSummary?> = _clipSummary.asStateFlow()
+
+    init {
+        scope.launch {
+            _clipboard.collectLatest { clip ->
+                _clipSummary.value = null
+                if (clip != null) _clipSummary.value = withContext(Dispatchers.IO) { summarize(clip.items) }
+            }
+        }
+    }
+
+    private suspend fun summarize(items: List<FileItem>): ClipSummary {
+        var folders = 0; var files = 0; var bytes = 0L
+        suspend fun walk(fs: FileSystem, item: FileItem) {
+            coroutineContext.ensureActive()
+            if (item.isDirectory && !item.isSymlink) {
+                folders++
+                for (child in runCatching { fs.list(item.path) }.getOrDefault(emptyList())) walk(fs, child)
+            } else { files++; bytes += item.size }
+        }
+        for (item in items) walk(runCatching { fss[item.location] }.getOrNull() ?: continue, item)
+        return ClipSummary(folders, files, bytes)
+    }
+
     private val _progress = MutableStateFlow<OpProgress?>(null)
     val progress: StateFlow<OpProgress?> = _progress.asStateFlow()
 
@@ -56,8 +90,14 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
     private var job: Job? = null
     val busy: Boolean get() = job?.isActive == true
 
-    fun copy(items: List<FileItem>) { _clipboard.value = ClipState(items, cut = false) }
-    fun cut(items: List<FileItem>) { _clipboard.value = ClipState(items, cut = true) }
+    fun copy(items: List<FileItem>) {
+        _clipboard.value = ClipState(items, cut = false)
+        message("${plural(items.size)} copied. Open a folder and tap Paste")
+    }
+    fun cut(items: List<FileItem>) {
+        _clipboard.value = ClipState(items, cut = true)
+        message("${plural(items.size)} cut. Open a folder and tap Move here")
+    }
     fun clearClipboard() { _clipboard.value = null }
     fun cancel() { job?.cancel() }
     fun notifyChanged(location: FsLocation) { _changes.tryEmit(location) }
@@ -93,8 +133,8 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                         (dest.path == item.path || dest.path.startsWith(item.path.trimEnd('/') + "/"))
                     ) throw FsException("Can't put “${item.name}” inside itself")
                     if (clip.cut && item.location.parent == dest) continue // already here
-                    val target = dest.child(uniqueName(destFs, dest, item.name))
                     val sameFs = srcFs.id == destFs.id
+                    val target = dest.child(uniqueName(destFs, dest, if (sameFs) item.name else item.copyName))
                     when {
                         clip.cut && sameFs && srcFs.move(item.path, target.path) -> {
                             val (b, f) = measure(srcFs, item)
@@ -125,11 +165,16 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
         }
     }
 
-    fun delete(items: List<FileItem>) {
-        if (items.isEmpty()) return
-        if (busy) { message("Another operation is still running"); return }
+    /** Returns false when the delete didn't start (another operation is running). */
+    fun delete(items: List<FileItem>): Boolean {
+        if (items.isEmpty()) return false
+        if (busy) { message("Another operation is still running"); return false }
+        val trash = runCatching { fss[items[0].location].deleteGoesToTrash }.getOrDefault(false)
         job = scope.launch(Dispatchers.IO) {
-            _progress.value = OpProgress(title = "Deleting ${plural(items.size)}", filesTotal = items.size)
+            _progress.value = OpProgress(
+                title = if (trash) "Moving ${plural(items.size)} to trash" else "Deleting ${plural(items.size)}",
+                filesTotal = items.size,
+            )
             val touched = mutableSetOf<FsLocation>()
             try {
                 items.forEachIndexed { i, item ->
@@ -138,7 +183,7 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                     fss[item.location].delete(item.path)
                     item.location.parent?.let { touched += it }
                 }
-                message("Deleted ${plural(items.size)}")
+                message(if (trash) "Moved ${plural(items.size)} to trash" else "Deleted ${plural(items.size)}")
             } catch (e: CancellationException) {
                 message("Delete stopped")
             } catch (e: Throwable) {
@@ -148,6 +193,7 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                 touched.forEach { _changes.tryEmit(it) }
             }
         }
+        return true
     }
 
     private suspend fun measure(fs: FileSystem, item: FileItem): Pair<Long, Int> {
@@ -165,14 +211,23 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
         srcFs: FileSystem, item: FileItem, destFs: FileSystem, target: FsLocation, p: MutableStateFlow<OpProgress>,
     ) {
         coroutineContext.ensureActive()
+        val sameFs = srcFs.id == destFs.id
         if (item.isDirectory && !item.isSymlink) {
             destFs.mkdir(target.path)
-            for (child in srcFs.list(item.path)) copyTree(srcFs, child, destFs, target.child(child.name), p)
+            for (child in srcFs.list(item.path)) {
+                copyTree(srcFs, child, destFs, target.child(if (sameFs) child.name else child.copyName), p)
+            }
             return
         }
         p.value = p.value.copy(currentName = item.name)
+        // Cloud storage copies a file on the server, without downloading it.
+        if (sameFs && srcFs.copyWithin(item.path, target.path)) {
+            p.value = p.value.copy(bytesDone = p.value.bytesDone + item.size, filesDone = p.value.filesDone + 1)
+            return
+        }
         srcFs.openInput(item.path).use { input ->
-            destFs.openOutput(target.path).use { output ->
+            val output = destFs.openOutput(target.path)
+            try {
                 val buf = ByteArray(256 * 1024)
                 var lastEmit = 0L
                 while (true) {
@@ -186,9 +241,86 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                     }
                 }
                 p.value = p.value.copy(bytesDone = p.value.bytesDone + lastEmit)
+                output.close()
+            } catch (t: Throwable) {
+                // Leave no half-copied file behind: drop an upload, or delete what was written.
+                if (output is Abortable) output.abort()
+                else {
+                    runCatching { output.close() }
+                    withContext(NonCancellable) { runCatching { destFs.delete(target.path) } }
+                }
+                throw t
             }
         }
         p.value = p.value.copy(filesDone = p.value.filesDone + 1)
+    }
+
+    /**
+     * Runs [block] under the progress card, with its cancel button: downloading a cloud file to
+     * open or share it. [block] reports bytes done through its argument.
+     */
+    fun fetch(
+        title: String, total: Long, cancelled: String = "Download cancelled", failed: String = "Couldn't download",
+        block: suspend (progress: (Long) -> Unit) -> Unit,
+    ) {
+        if (busy) { message("Another operation is still running"); return }
+        job = scope.launch(Dispatchers.IO) {
+            _progress.value = OpProgress(title = title, bytesTotal = total)
+            try {
+                block { done -> _progress.value = _progress.value?.copy(bytesDone = done) }
+            } catch (e: CancellationException) {
+                message(cancelled)
+            } catch (e: Throwable) {
+                message(e.message?.let { "$failed: $it" } ?: failed)
+            } finally {
+                _progress.value = null
+            }
+        }
+    }
+
+    /** Puts the progress card's total in place once it's known (after measuring what a [fetch] does). */
+    fun setProgressTotal(total: Long) { _progress.value = _progress.value?.copy(bytesTotal = total) }
+
+    /** Zips [items] into a new file [name] in [dest] (renamed if taken), under the progress card. */
+    fun compress(items: List<FileItem>, dest: FsLocation, name: String) {
+        if (items.isEmpty()) return
+        if (busy) { message("Another operation is still running"); return }
+        job = scope.launch(Dispatchers.IO) {
+            _progress.value = OpProgress(title = "Compressing ${plural(items.size)}")
+            val destFs = fss[dest]
+            var target: FsLocation? = null
+            var written = false
+            try {
+                val total = Zipper.measure(fss, items)
+                _progress.value = _progress.value?.copy(bytesTotal = total)
+                target = dest.child(uniqueName(destFs, dest, name))
+                val out = destFs.openOutput(target.path)
+                try {
+                    Zipper.zip(fss, items, NonClosing(out)) { done -> _progress.value = _progress.value?.copy(bytesDone = done) }
+                    out.close()
+                    written = true
+                } finally {
+                    if (!written) { if (out is Abortable) out.abort() else runCatching { out.close() } }
+                }
+                message("Compressed to “${target.name}”")
+            } catch (e: CancellationException) {
+                message("Compress cancelled")
+            } catch (e: Throwable) {
+                message(e.message?.let { "Couldn't compress: $it" } ?: "Couldn't compress")
+            } finally {
+                if (!written) target?.let { t -> withContext(NonCancellable) { runCatching { if (destFs.exists(t.path)) destFs.delete(t.path) } } }
+                _progress.value = null
+                _changes.tryEmit(dest)
+            }
+        }
+    }
+
+    /** Lets a zip close its own buffers without closing (committing) the file under it. */
+    private class NonClosing(private val out: java.io.OutputStream) : java.io.OutputStream() {
+        override fun write(b: Int) = out.write(b)
+        override fun write(b: ByteArray, off: Int, len: Int) = out.write(b, off, len)
+        override fun flush() = out.flush()
+        override fun close() = out.flush()
     }
 
     /** "name.ext" -> "name (1).ext" when taken. */

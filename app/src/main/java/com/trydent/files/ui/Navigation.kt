@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.trydent.files.core.search.SearchExclusions
 import com.trydent.files.core.search.SearchOrigin
 import com.trydent.files.core.storage.Category
 import com.trydent.files.core.vfs.FsLocation
@@ -28,12 +29,35 @@ sealed interface Route {
     @Serializable data object Home : Route
     @Serializable data class Browse(val location: FsLocation) : Route
     @Serializable data class CategoryList(val category: Category) : Route
+    /** A category the user made, by id. */
+    @Serializable data class CustomCategoryList(val id: String) : Route
     @Serializable data object Network : Route
     @Serializable data object Settings : Route
     @Serializable data object RootModules : Route
     @Serializable data object Lsposed : Route
     @Serializable data class Search(val origin: SearchOrigin) : Route
+    /** A text file in the viewer and editor. */
+    @Serializable data class TextEditor(val location: FsLocation) : Route
+    /** A PDF in the built-in viewer. */
+    @Serializable data class PdfViewer(val location: FsLocation) : Route
+    /** Settings › Opening files: the built-in viewers and default apps by file type. */
+    @Serializable data object DefaultApps : Route
+    /** Settings › Search › Excluded from search. */
+    @Serializable data object SearchExclusions : Route
+    /** Every APK file of one app on the device (the file is where it was opened from). */
+    @Serializable data class ApkVersions(val location: FsLocation) : Route
+    /** APK files by app, and what can be cleaned up. */
+    @Serializable data object ApkCleanup : Route
+    /** Every zip of one root module on the device (the zip is where it was opened from). */
+    @Serializable data class ModuleZipVersions(val location: FsLocation) : Route
+    /** Root module zips by module, and what can be cleaned up. */
+    @Serializable data object ModuleZips : Route
+    /** What takes up the storage, as a treemap. */
+    @Serializable data object StorageMap : Route
 }
+
+/** Asks the screen of [item]'s folder, in [pane], to scroll to the item and flash it. */
+class RevealRequest(val item: FsLocation, val pane: Int)
 
 enum class Tab(val label: String, val icon: ImageVector, val selectedIcon: ImageVector, val root: Route) {
     Browse("Browse", Icons.Outlined.Folder, Icons.Rounded.Folder, Route.Home),
@@ -56,6 +80,10 @@ class NavState(
     var activePane by mutableIntStateOf(activePane)
     /** True while both Browse panes are on screen (set by the layout). */
     var dual by mutableStateOf(false)
+    /** A Settings section to scroll to (its key), until Settings has. */
+    var settingsSection by mutableStateOf<String?>(null)
+    /** An item to scroll to and highlight once its folder's screen has listed it (see [Navigator.reveal]). */
+    var pendingReveal by mutableStateOf<RevealRequest?>(null)
 
     fun stack(tab: Tab, pane: Int): SnapshotStateList<Route> =
         if (tab == Tab.Browse) panes[pane] else others.getValue(tab)
@@ -142,6 +170,19 @@ class Navigator(private val state: NavState, val pane: Int) {
 
     fun push(route: Route) { stack.add(route) }
 
+    /** Settings at its start, scrolled to [section]. */
+    fun openSettings(section: String) {
+        val s = state.stack(Tab.Settings, pane)
+        while (s.size > 1) s.removeAt(s.lastIndex)
+        state.tab = Tab.Settings
+        state.settingsSection = section
+    }
+
+    /** Where [openSettings] asked Settings to scroll; Settings clears it once there. */
+    var settingsSection: String?
+        get() = state.settingsSection
+        set(v) { state.settingsSection = v }
+
     /** Returns false when there is nothing left to pop. */
     fun back(): Boolean {
         val s = stack
@@ -163,11 +204,39 @@ class Navigator(private val state: NavState, val pane: Int) {
         }
     }
 
+    /** Opens [location]'s folder in this pane and has it scroll to the item and highlight it. */
+    fun reveal(location: FsLocation) {
+        val folder = location.parent ?: return
+        state.pendingReveal = RevealRequest(location, pane)
+        browse(folder)
+    }
+
+    /** The path to scroll to in the screen of [folder] in this pane, if a reveal is waiting for it. */
+    fun revealIn(folder: FsLocation): String? =
+        state.pendingReveal?.takeIf { it.pane == pane && it.item.parent == folder }?.item?.path
+
+    fun clearReveal() { state.pendingReveal = null }
+
+    /** Closes every screen of [fsId], in both panes and every tab (its account was signed out). */
+    fun closeAll(fsId: String) {
+        for (s in state.panes + state.others.values) {
+            val i = s.indexOfFirst {
+                it is Route.Browse && it.location.fsId == fsId || it is Route.Search && it.origin.folder?.fsId == fsId ||
+                    it is Route.TextEditor && it.location.fsId == fsId || it is Route.PdfViewer && it.location.fsId == fsId
+            }
+            if (i > 0) while (s.size > i) s.removeAt(s.lastIndex)
+        }
+    }
+
     /** Search scoped to what this pane shows. */
     fun search(origin: SearchOrigin? = null) {
         val o = origin ?: when (val top = stack.lastOrNull()) {
             is Route.Browse -> SearchOrigin(folder = top.location)
             is Route.CategoryList -> SearchOrigin.of(top.category)
+            // Its own search button knows the folders; from the rail, search everything.
+            is Route.CustomCategoryList -> SearchOrigin()
+            is Route.TextEditor -> SearchOrigin(folder = top.location.parent)
+            is Route.PdfViewer -> SearchOrigin(folder = top.location.parent)
             is Route.Search -> return
             else -> SearchOrigin()
         }
@@ -175,18 +244,33 @@ class Navigator(private val state: NavState, val pane: Int) {
     }
 }
 
-/** Debug hook: "tab:<Tab>", "browse:<fsId>:<path>", "category:<Category>", "modules", "lsposed", "search", "pane:<0|1>", "back". */
+/** Debug hook: "tab:<Tab>", "browse:<fsId>:<path>", "text:<fsId>:<path>", "category:<Category>", "modules", "lsposed", "apks", "apk:<path>", "modzips", "modzip:<path>", "storagemap", "pdf:<fsId>:<path>", "search", "settings:<section>", "exclusions", "pane:<0|1>", "back". */
 fun Navigator.debugCommand(cmd: String, state: NavState) {
     val (verb, arg) = cmd.substringBefore(':') to cmd.substringAfter(':', "")
     when (verb) {
         "tab" -> Tab.entries.firstOrNull { it.name.equals(arg, true) }?.let(::selectTab)
-        "browse" -> browse(FsLocation(arg.substringBefore(':'), arg.substringAfter(':')))
+        "browse" -> SearchExclusions.decode(arg)?.let(::browse)
+        "text" -> {
+            if (tab != Tab.Browse) selectTab(Tab.Browse)
+            push(Route.TextEditor(FsLocation(arg.substringBefore(':'), arg.substringAfter(':'))))
+        }
+        "pdf" -> {
+            if (tab != Tab.Browse) selectTab(Tab.Browse)
+            push(Route.PdfViewer(FsLocation(arg.substringBefore(':'), arg.substringAfter(':'))))
+        }
         "category" -> Category.entries.firstOrNull { it.name.equals(arg, true) }?.let {
             if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.CategoryList(it))
         }
         "modules" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.RootModules) }
         "lsposed" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.Lsposed) }
+        "apks" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.ApkCleanup) }
+        "apk" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.ApkVersions(FsLocation(LocalFileSystem.ID, arg))) }
+        "modzips" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.ModuleZips) }
+        "modzip" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.ModuleZipVersions(FsLocation(LocalFileSystem.ID, arg))) }
+        "storagemap" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.StorageMap) }
         "search" -> search()
+        "settings" -> openSettings(arg)
+        "exclusions" -> { openSettings("search"); push(Route.SearchExclusions) }
         "pane" -> arg.toIntOrNull()?.takeIf { it in 0..1 }?.let { state.activePane = it }
         "back" -> back()
     }

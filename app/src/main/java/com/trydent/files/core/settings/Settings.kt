@@ -8,7 +8,11 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.trydent.files.core.open.OpenChoice
 import com.trydent.files.core.search.SearchExclusions
+import com.trydent.files.core.storage.CategoryLayout
+import com.trydent.files.core.storage.CategoryRef
+import com.trydent.files.core.storage.CustomCategory
 import com.trydent.files.core.vfs.FsLocation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -20,6 +24,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 
 enum class ThemeMode { System, Light, Dark }
 enum class SortBy(val label: String, val ascLabel: String, val descLabel: String) {
@@ -66,12 +74,40 @@ data class AppSettings(
     val searchIndexPrompted: Boolean = false,
     /** Also index system partitions through root. */
     val searchIndexSystem: Boolean = false,
+    /** Network locations to index too, by file system id ([com.trydent.files.core.net.NetConnection.fsId]). */
+    val searchIndexNetwork: Set<String> = emptySet(),
     val recentSearches: List<String> = emptyList(),
     /** Kept out of search and the index (see [SearchExclusions]), sorted by path. */
     val searchExcluded: List<FsLocation> = emptyList(),
     /** Two Browse panes side by side on wide screens (unfolded). */
     val dualPane: Boolean = true,
-)
+    /** Pictures open in the app's own viewer (otherwise in another app). */
+    val builtInViewer: Boolean = true,
+    /** Text files (scripts, configs, Markdown, code) open in the app's own editor. */
+    val textEditor: Boolean = true,
+    /** PDFs open in the app's own viewer. */
+    val pdfViewer: Boolean = true,
+    /** Audio files open in the app's own player. */
+    val audioPlayer: Boolean = true,
+    /** Videos open in the app's own player. */
+    val videoPlayer: Boolean = true,
+    /** Vertical swipes in the video player change brightness (left) and volume (right). */
+    val videoSwipeControls: Boolean = false,
+    /**
+     * What opens files of a type, by lowercase extension, overriding the built-in viewers and the
+     * system's default app (Settings › Opening files, and "Always open with" in a file's ⋮ menu).
+     */
+    val defaultApps: Map<String, OpenChoice> = emptyMap(),
+    /** The text editor wraps long lines to the screen (otherwise they scroll sideways). */
+    val textWrap: Boolean = true,
+    /** Keys of the categories Home shows, in order (see [CategoryLayout]); null: the default ones. */
+    val categoryOrder: List<String>? = null,
+    /** Categories the user made, on Home or not. */
+    val customCategories: List<CustomCategory> = emptyList(),
+) {
+    /** What Home's Categories section shows, in order. Empty: the user hid the section. */
+    val categories: List<CategoryRef> get() = CategoryLayout.shown(categoryOrder, customCategories)
+}
 
 private val Context.dataStore by preferencesDataStore("settings")
 
@@ -92,10 +128,34 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val searchIndex = booleanPreferencesKey("search_index")
         val searchIndexPrompted = booleanPreferencesKey("search_index_prompted")
         val searchIndexSystem = booleanPreferencesKey("search_index_system")
+        val searchIndexNetwork = stringSetPreferencesKey("search_index_network")
         val recentSearches = stringPreferencesKey("recent_searches")
         val searchExcluded = stringSetPreferencesKey("search_excluded")
         val dualPane = booleanPreferencesKey("dual_pane")
+        val builtInViewer = booleanPreferencesKey("builtin_viewer")
+        val textEditor = booleanPreferencesKey("text_editor")
+        val textWrap = booleanPreferencesKey("text_wrap")
+        val pdfViewer = booleanPreferencesKey("pdf_viewer")
+        val audioPlayer = booleanPreferencesKey("audio_player")
+        val videoPlayer = booleanPreferencesKey("video_player")
+        val videoSwipeControls = booleanPreferencesKey("video_swipe_controls")
+        val defaultApps = stringPreferencesKey("default_apps")
+        val categoryOrder = stringPreferencesKey("category_order")
+        val customCategories = stringPreferencesKey("custom_categories")
     }
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val customListSerializer = ListSerializer(CustomCategory.serializer())
+    private val defaultAppsSerializer = MapSerializer(String.serializer(), OpenChoice.serializer())
+
+    private fun Preferences.defaultApps(): Map<String, OpenChoice> =
+        this[K.defaultApps]?.let { runCatching { json.decodeFromString(defaultAppsSerializer, it) }.getOrNull() }.orEmpty()
+
+    /** Absent: the default order. An empty string: no categories (the user removed them all). */
+    private fun Preferences.categoryOrder(): List<String>? = this[K.categoryOrder]?.split('\n')?.filter { it.isNotBlank() }
+
+    private fun Preferences.customCategories(): List<CustomCategory> =
+        this[K.customCategories]?.let { runCatching { json.decodeFromString(customListSerializer, it) }.getOrNull() }.orEmpty()
 
     private val _loaded = MutableStateFlow(false)
     /** True once the stored values have been read (the splash screen waits for it). */
@@ -122,10 +182,21 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         searchIndex = this[K.searchIndex] ?: false,
         searchIndexPrompted = this[K.searchIndexPrompted] ?: false,
         searchIndexSystem = this[K.searchIndexSystem] ?: false,
+        searchIndexNetwork = this[K.searchIndexNetwork].orEmpty(),
         recentSearches = this[K.recentSearches]?.split('\n')?.filter { it.isNotBlank() } ?: emptyList(),
         searchExcluded = this[K.searchExcluded].orEmpty().mapNotNull(SearchExclusions::decode)
             .sortedWith(compareBy({ it.path.lowercase() }, { it.fsId })),
         dualPane = this[K.dualPane] ?: true,
+        builtInViewer = this[K.builtInViewer] ?: true,
+        textEditor = this[K.textEditor] ?: true,
+        textWrap = this[K.textWrap] ?: true,
+        pdfViewer = this[K.pdfViewer] ?: true,
+        audioPlayer = this[K.audioPlayer] ?: true,
+        videoPlayer = this[K.videoPlayer] ?: true,
+        videoSwipeControls = this[K.videoSwipeControls] ?: false,
+        defaultApps = defaultApps(),
+        categoryOrder = categoryOrder(),
+        customCategories = customCategories(),
     )
 
     /**
@@ -154,7 +225,63 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     /** Index off and the opt-in question unanswered, as on a fresh install. */
     fun resetSearchIndex() = set { it[K.searchIndex] = false; it.remove(K.searchIndexPrompted) }
     fun setSearchIndexSystem(v: Boolean) = set { it[K.searchIndexSystem] = v }
+    fun setSearchIndexNetwork(fsId: String, on: Boolean) = set { p ->
+        val left = p[K.searchIndexNetwork].orEmpty().let { if (on) it + fsId else it - fsId }
+        if (left.isEmpty()) p.remove(K.searchIndexNetwork) else p[K.searchIndexNetwork] = left
+    }
     fun setDualPane(v: Boolean) = set { it[K.dualPane] = v }
+    fun setBuiltInViewer(v: Boolean) = set { it[K.builtInViewer] = v }
+    fun setTextEditor(v: Boolean) = set { it[K.textEditor] = v }
+    fun setTextWrap(v: Boolean) = set { it[K.textWrap] = v }
+    fun setPdfViewer(v: Boolean) = set { it[K.pdfViewer] = v }
+    fun setAudioPlayer(v: Boolean) = set { it[K.audioPlayer] = v }
+    fun setVideoPlayer(v: Boolean) = set { it[K.videoPlayer] = v }
+    fun setVideoSwipeControls(v: Boolean) = set { it[K.videoSwipeControls] = v }
+
+    /** Files ending in [ext] open with [choice]; null: back to the built-in viewers and the system's default. */
+    fun setDefaultApp(ext: String, choice: OpenChoice?) = set { p ->
+        val map = p.defaultApps().toMutableMap()
+        if (choice == null) map.remove(ext) else map[ext] = choice
+        if (map.isEmpty()) p.remove(K.defaultApps) else p[K.defaultApps] = json.encodeToString(defaultAppsSerializer, map)
+    }
+
+    fun clearDefaultApps() = set { it.remove(K.defaultApps) }
+
+    /** Every stored value, for a settings export. */
+    suspend fun snapshot(): Map<String, Any> = store.data.first().asMap().mapKeys { it.key.name }
+
+    /**
+     * Replaces the stored values with [values] (from an export), keeping the ones in [keep]
+     * (things tied to this device, like the root grant).
+     */
+    suspend fun restore(values: Map<String, Any>, keep: Set<String>) {
+        store.edit { p ->
+            val kept = p.asMap().filterKeys { it.name in keep }
+            p.clear()
+            values.filterKeys { it !in keep }.forEach { (k, v) -> p.putAny(k, v) }
+            kept.forEach { (k, v) -> p.putAny(k.name, v) }
+        }
+    }
+
+    /** The categories Home shows, in this order (keys as in [CategoryRef.key]). */
+    fun setCategoryOrder(keys: List<String>) = set { it[K.categoryOrder] = keys.joinToString("\n") }
+
+    /** Updates the custom category with [cat]'s id, or adds [cat] at the end of Home's categories. */
+    fun saveCustomCategory(cat: CustomCategory) = set { p ->
+        val list = p.customCategories()
+        val known = list.any { it.id == cat.id }
+        p[K.customCategories] = json.encodeToString(customListSerializer, if (known) list.map { if (it.id == cat.id) cat else it } else list + cat)
+        if (!known) p[K.categoryOrder] = ((p.categoryOrder() ?: CategoryLayout.defaultKeys) + CategoryRef.keyOf(cat.id)).joinToString("\n")
+    }
+
+    fun deleteCustomCategory(id: String) = set { p ->
+        val left = p.customCategories().filterNot { it.id == id }
+        if (left.isEmpty()) p.remove(K.customCategories) else p[K.customCategories] = json.encodeToString(customListSerializer, left)
+        p.categoryOrder()?.let { order -> p[K.categoryOrder] = (order - CategoryRef.keyOf(id)).joinToString("\n") }
+    }
+
+    /** Home shows the default categories in their usual order again. Custom ones are kept, off Home. */
+    fun resetCategories() = set { it.remove(K.categoryOrder) }
 
     fun addRecentSearch(q: String) {
         val t = q.trim().replace('\n', ' ')
@@ -215,5 +342,26 @@ class FolderSortStore(context: Context, private val scope: CoroutineScope) {
     }
 
     fun reset(key: String) { edits.trySend { it.remove(stringPreferencesKey(key)) } }
+
+    suspend fun snapshot(): Map<String, String> =
+        store.data.first().asMap().mapNotNull { (k, v) -> (v as? String)?.let { k.name to it } }.toMap()
+
+    suspend fun restore(values: Map<String, String>) {
+        store.edit { p -> p.clear(); values.forEach { (k, v) -> p[stringPreferencesKey(k)] = v } }
+    }
     fun resetAll() { edits.trySend { it.clear() } }
+}
+
+/** Stores a value read back from an export under the key type that matches it. */
+@Suppress("UNCHECKED_CAST")
+internal fun MutablePreferences.putAny(name: String, v: Any) {
+    when (v) {
+        is Boolean -> this[booleanPreferencesKey(name)] = v
+        is String -> this[stringPreferencesKey(name)] = v
+        is Int -> this[androidx.datastore.preferences.core.intPreferencesKey(name)] = v
+        is Long -> this[androidx.datastore.preferences.core.longPreferencesKey(name)] = v
+        is Float -> this[androidx.datastore.preferences.core.floatPreferencesKey(name)] = v
+        is Double -> this[androidx.datastore.preferences.core.doublePreferencesKey(name)] = v
+        is Set<*> -> this[stringSetPreferencesKey(name)] = v.filterIsInstance<String>().toSet()
+    }
 }

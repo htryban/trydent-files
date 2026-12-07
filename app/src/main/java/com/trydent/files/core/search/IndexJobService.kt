@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import com.trydent.files.TrydentApp
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 
 /** Keeps the search index fresh in the background, so the first search after a while is still instant. */
@@ -17,7 +18,11 @@ class IndexJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         val c = (application as TrydentApp).container
         job = c.scope.launch {
-            try { c.index.refresh(maxAgeMs = 30 * 60_000L) } finally { jobFinished(params, false) }
+            try {
+                c.index.refresh(maxAgeMs = 30 * 60_000L)
+                // Out of reach (away from home), it keeps the index it has.
+                c.index.refreshNetwork(maxAgeMs = FileIndex.NET_SEARCH_AGE).joinAll()
+            } finally { jobFinished(params, false) }
         }
         return true
     }

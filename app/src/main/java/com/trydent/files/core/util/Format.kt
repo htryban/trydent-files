@@ -41,6 +41,22 @@ object Format {
         }
     }
 
+    private val monthYear = DateTimeFormatter.ofPattern("MMM yyyy")
+
+    /** Coarse, for jumping through dates: "Today", "Yesterday", "Dec 3" this year, "Mar 2024" before. */
+    fun dateHeading(ms: Long): String {
+        if (ms <= 0) return "—"
+        val zone = ZoneId.systemDefault()
+        val d = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+        val today = LocalDate.now(zone)
+        return when {
+            d == today -> "Today"
+            d == today.minusDays(1) -> "Yesterday"
+            d.year == today.year -> d.format(monthDay)
+            else -> d.format(monthYear)
+        }
+    }
+
     fun dateTime(ms: Long): String =
         if (ms <= 0) "" else Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(fullDateTime)
 
