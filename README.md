@@ -56,4 +56,20 @@ Otherwise debug builds use the standard debug key.
 
 ## License
 
-[MIT](LICENSE)
+Copyright (C) 2026 Henry Tryban
+
+Trydent Files is free software: you can redistribute it and/or modify it under the terms of the
+[GNU General Public License, version 3](LICENSE). Anyone who shares this app or a version of it
+must share its full source under the same license. Versions before this license change
+(commit `8b82c8b` and earlier) were released under the MIT License.
+
+**Additional permission under GNU GPL version 3 section 7:** if you modify this program, or any
+covered work, by linking or combining it with Google Play services (or a modified version of that
+library), containing parts covered by the terms of the Android Software Development Kit License,
+the licensors of this program grant you additional permission to convey the resulting work.
+
+### Name and icon
+
+The license covers the code, not the Trydent Files name or its icon. Use them only to refer to
+this app or in unmodified builds of it. If you publish a modified version, give it a different
+name, icon and application ID so it isn't mistaken for this app.
