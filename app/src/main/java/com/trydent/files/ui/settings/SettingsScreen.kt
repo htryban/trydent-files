@@ -1,6 +1,33 @@
 package com.trydent.files.ui.settings
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.style.TextAlign
+import com.trydent.files.ui.components.LocalSearchHighlight
+import com.trydent.files.ui.components.TipIconButton
+import com.trydent.files.ui.components.highlighted
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -27,6 +54,7 @@ import androidx.compose.material.icons.rounded.Home
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -97,7 +125,6 @@ import com.trydent.files.core.settings.CategoryViewStyle
 import com.trydent.files.core.settings.StorageCardStyle
 import com.trydent.files.ui.components.AppBottomSheet
 import com.trydent.files.ui.home.StorageCardThumb
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Bolt
@@ -148,6 +175,23 @@ fun SettingsScreen() {
     val indexStatus by c.index.status.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val nav = LocalNavigator.current
+    var searching by rememberSaveable { mutableStateOf(false) }
+    // A TextFieldValue, so the cursor survives opening a result and coming back.
+    var field by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
+    val query = field.text
+    // Set by the search icon only: focus and keyboard are for opening search, not for coming back to it.
+    var focusPending by rememberSaveable { mutableStateOf(false) }
+    // Results scroll on their own state, so the normal list keeps its place while searching.
+    val searchListState = rememberLazyListState()
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    /** Leaves search: the normal list (and its bar) is exactly as it was before. */
+    fun exitSearch() {
+        searching = false
+        field = TextFieldValue("")
+        keyboard?.hide()
+    }
+    BackHandler(enabled = searching, onBack = ::exitSearch)
     var importing by remember { mutableStateOf<Pair<JsonObject, BackupSummary>?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) scope.launch {
@@ -168,9 +212,32 @@ fun SettingsScreen() {
     val target = nav.settingsSection
     LaunchedEffect(target) {
         if (target == null) return@LaunchedEffect
+        if (searching) { exitSearch(); withFrameNanos { } }
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
         sectionAt[target]?.let { listState.animateScrollToItem(it) }
         nav.settingsSection = null
+    }
+
+    // The debug hook "settingsearch:<query>" opens search with the query typed.
+    val wantedQuery = nav.settingsQuery
+    LaunchedEffect(wantedQuery) {
+        if (wantedQuery == null) return@LaunchedEffect
+        field = TextFieldValue(wantedQuery, TextRange(wantedQuery.length))
+        searching = true
+        nav.settingsQuery = null
+    }
+    // Typing a new query starts at the top of its results; scrolling them puts the keyboard away.
+    LaunchedEffect(query) { if (searching) searchListState.scrollToItem(0) }
+    LaunchedEffect(searchListState.isScrollInProgress) {
+        if (searching && searchListState.isScrollInProgress) keyboard?.hide()
+    }
+    LaunchedEffect(focusPending, searching) {
+        if (searching && focusPending) {
+            focusPending = false
+            searchListState.scrollToItem(0)
+            focus.requestFocus()
+            keyboard?.show()
+        }
     }
 
     LifecycleResumeEffect(Unit) {
@@ -186,316 +253,414 @@ fun SettingsScreen() {
         }.getOrElse { "Root process didn't start: ${it.message}" } else null
     }
 
-    Scaffold(
-        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
-        topBar = {
-            LargeTopAppBar(
-                title = { Text("Settings") },
-                scrollBehavior = scroll,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                ),
+    // Every setting as an entry, so search can filter the same working rows the normal list shows.
+    val entries = buildList {
+        fun entry(section: String, title: String, terms: String, content: @Composable () -> Unit) {
+            add(SettingEntry(section, title, terms, content = content))
+        }
+        entry("Appearance", "Theme", "dark light system mode night appearance") {
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(6.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text(highlighted("Theme", LocalSearchHighlight.current), style = MaterialTheme.typography.titleMedium)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                        ThemeMode.entries.forEachIndexed { i, mode ->
+                            SegmentedButton(
+                                selected = s.themeMode == mode,
+                                onClick = { c.settings.setThemeMode(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(i, ThemeMode.entries.size),
+                            ) { Text(highlighted(mode.name, LocalSearchHighlight.current)) }
+                        }
+                    }
+                }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            entry("Appearance", "Dynamic color", "material you wallpaper accent colour colors Match your wallpaper colors") {
+                GroupRow(
+                    "Dynamic color", Icons.Rounded.Palette, Accent.Purple.tone(),
+                    subtitle = "Match your wallpaper colors",
+                    onClick = { c.settings.setDynamicColor(!s.dynamicColor) },
+                    trailing = { Switch(checked = s.dynamicColor, onCheckedChange = c.settings::setDynamicColor) },
+                )
+            }
+        }
+        entry("Appearance", "Pure black", "amoled oled black dark battery Black background in dark theme") {
+            GroupRow(
+                "Pure black", Icons.Rounded.DarkMode, Accent.Slate.tone(),
+                subtitle = "Black background in dark theme",
+                onClick = { c.settings.setPureBlack(!s.pureBlack) },
+                trailing = { Switch(checked = s.pureBlack, onCheckedChange = c.settings::setPureBlack) },
             )
+        }
+        entry("Appearance", "Navigation haptics", "vibration vibrate haptic feedback tabs A light tap under your finger when you switch tabs") {
+            GroupRow(
+                "Navigation haptics", Icons.Rounded.Vibration, Accent.Orange.tone(),
+                subtitle = "A light tap under your finger when you switch tabs",
+                onClick = { c.settings.setNavHaptics(!s.navHaptics) },
+                trailing = { Switch(checked = s.navHaptics, onCheckedChange = c.settings::setNavHaptics) },
+            )
+        }
+
+        entry("Home", "Storage card", "storage usage chart pie bar grid space card") {
+            GroupRow(
+                "Storage card", Icons.Rounded.PieChart, Accent.Teal.tone(),
+                subtitle = "${s.storageCardStyle.label}: ${s.storageCardStyle.description}",
+                onClick = { storageStyleSheet = true },
+            )
+        }
+        entry("Home", "Category view", "folders on top grouped all files strip categories") {
+            GroupRow(
+                "Category view", Icons.Rounded.AccountTree, Accent.Blue.tone(),
+                subtitle = "${s.categoryView.label}: ${s.categoryView.description}",
+                onClick = { categoryViewSheet = true },
+            )
+        }
+        entry("Home", "Reset categories", "categories home restore default order") {
+            val changed = s.categoryOrder != null && s.categoryOrder != CategoryLayout.defaultKeys
+            GroupRow(
+                "Reset categories", Icons.Rounded.Category, Accent.Purple.tone(),
+                subtitle = when {
+                    !changed -> "The standard ${CategoryLayout.defaults.size}. Long-press a category on Home to change them"
+                    s.categories.isEmpty() -> "Hidden on Home. Tap to bring back the standard ${CategoryLayout.defaults.size}"
+                    else -> "Changed (${s.categories.size} on Home). Tap for the standard ${CategoryLayout.defaults.size} in their usual order"
+                },
+                onClick = { if (changed) resetCategoriesDialog = true else c.ops.message("Categories are already the standard ones") },
+            )
+        }
+
+        entry("Browsing", "Open at start", "start startup launch first open folder") {
+            GroupRow(
+                "Open at start", Icons.Rounded.Home, Accent.Green.tone(),
+                subtitle = s.startFolder?.let { startFolderText(c, it, volumes) } ?: "Home",
+                onClick = { startDialog = true },
+            )
+        }
+        entry("Browsing", "Show hidden files", "hidden dot dotfiles nomedia Files and folders starting with a dot") {
+            GroupRow(
+                "Show hidden files", Icons.Rounded.Visibility, Accent.Blue.tone(),
+                subtitle = "Files and folders starting with a dot",
+                onClick = { c.settings.setShowHidden(!s.showHidden) },
+                trailing = { Switch(checked = s.showHidden, onCheckedChange = c.settings::setShowHidden) },
+            )
+        }
+        entry("Browsing", "Folders first", "folders top directories sort") {
+            GroupRow(
+                "Folders first", Icons.Rounded.Folder, Accent.Teal.tone(),
+                onClick = { c.settings.setFoldersFirst(!s.foldersFirst) },
+                trailing = { Switch(checked = s.foldersFirst, onCheckedChange = c.settings::setFoldersFirst) },
+            )
+        }
+        entry("Browsing", "Default sort order", "sort order name date size type ascending descending For folders you haven't sorted yourself") {
+            GroupRow(
+                "Default sort order", Icons.AutoMirrored.Rounded.Sort, Accent.Orange.tone(),
+                subtitle = s.defaultSort.label + "\nFor folders you haven't sorted yourself",
+                onClick = { sortDialog = true },
+            )
+        }
+        entry("Browsing", "Forget folder sort orders", "sort reset folders") {
+            GroupRow(
+                "Forget folder sort orders", Icons.Rounded.RestartAlt, Accent.Slate.tone(),
+                subtitle = if (folderOrders.isEmpty()) "No folder has its own order"
+                else "${folderOrders.size} folder${if (folderOrders.size == 1) "" else "s"} sorted their own way",
+                onClick = { if (folderOrders.isNotEmpty()) c.folderSort.resetAll() },
+            )
+        }
+        entry(
+            "Browsing", "Two panes when unfolded",
+            "dual pane split side by side fold foldable tablet wide Two folders side by side on wide screens, for quick copies between them",
+        ) {
+            GroupRow(
+                "Two panes when unfolded", Icons.Rounded.VerticalSplit, Accent.Blue.tone(),
+                subtitle = "Two folders side by side on wide screens, for quick copies between them",
+                onClick = { c.settings.setDualPane(!s.dualPane) },
+                trailing = { Switch(checked = s.dualPane, onCheckedChange = c.settings::setDualPane) },
+            )
+        }
+
+        entry(
+            "Opening files", "Default apps and viewers",
+            "open with always default viewer player editor file type extension pdf pictures photos audio music video text",
+        ) {
+            val builtIns = listOfNotNull(
+                "pictures".takeIf { s.builtInViewer }, "PDFs".takeIf { s.pdfViewer }, "audio".takeIf { s.audioPlayer }, "video".takeIf { s.videoPlayer }, "text".takeIf { s.textEditor },
+            )
+            GroupRow(
+                "Default apps and viewers", Icons.AutoMirrored.Rounded.OpenInNew, Accent.Green.tone(),
+                subtitle = (if (builtIns.isEmpty()) "Built-in viewers off" else "Built-in viewers for " + builtIns.joinToString(", ")) +
+                    "\n" + when (s.defaultApps.size) {
+                        0 -> "No default apps set"
+                        1 -> "1 file type has a default app"
+                        else -> "${s.defaultApps.size} file types have a default app"
+                    },
+                onClick = { nav.push(Route.DefaultApps) },
+            )
+        }
+        // Only found by searching: they live on the Default apps screen.
+        addAll(builtInViewerEntries(c, s, searchOnly = true))
+
+        entry("Search", "Search index", "index fast find database files") {
+            val idx = indexStatus
+            GroupRow(
+                "Search index", Icons.Rounded.Bolt, if (s.searchIndex) Accent.Green.tone() else Accent.Slate.tone(),
+                subtitle = when {
+                    !s.searchIndex -> "Off. Searching everything uses Android's media index, which skips hidden files."
+                    idx is IndexStatus.Building -> "Building… ${"%,d".format(idx.entries)} files and folders"
+                    idx is IndexStatus.Ready -> "${"%,d".format(idx.files)} files, ${"%,d".format(idx.dirs)} folders · " +
+                        "${Format.size(idx.bytes)}\nUpdated ${Format.date(idx.builtAt)}"
+                    idx is IndexStatus.Failed -> "Couldn't build: ${idx.message}"
+                    else -> "Loading…"
+                },
+                onClick = { c.settings.setSearchIndex(!s.searchIndex) },
+                trailing = { Switch(checked = s.searchIndex, onCheckedChange = c.settings::setSearchIndex) },
+            )
+        }
+        if (s.searchIndex) {
+            entry("Search", "Include system files", "system root vendor product") {
+                GroupRow(
+                    "Include system files", Icons.Rounded.Memory, Accent.Red.tone(),
+                    subtitle = if (root is RootState.Granted) "/system, /vendor, /product and /data/adb, read with root"
+                    else "Needs root access",
+                    onClick = { if (root is RootState.Granted) c.settings.setSearchIndexSystem(!s.searchIndexSystem) },
+                    trailing = {
+                        Switch(
+                            checked = s.searchIndexSystem && root is RootState.Granted,
+                            enabled = root is RootState.Granted,
+                            onCheckedChange = c.settings::setSearchIndexSystem,
+                        )
+                    },
+                )
+            }
+            // Network locations: each indexed on its own, if the user wants.
+            connections.forEach { conn ->
+                entry("Search", "Index ${conn.name}", "network smb ssh sftp nas share server") {
+                    val on = conn.fsId in s.searchIndexNetwork
+                    GroupRow(
+                        "Index ${conn.name}",
+                        if (conn.type == NetType.Smb) Icons.Rounded.Lan else Icons.Rounded.Terminal,
+                        if (conn.type == NetType.Smb) Accent.Teal.tone() else Accent.Purple.tone(),
+                        subtitle = networkIndexText(on, netStatus[conn.fsId]),
+                        onClick = { c.settings.setSearchIndexNetwork(conn.fsId, !on) },
+                        trailing = { Switch(checked = on, onCheckedChange = { c.settings.setSearchIndexNetwork(conn.fsId, it) }) },
+                    )
+                }
+            }
+            // Google Drive: My Drive, read whole in a few requests. "Shared with me" is still asked of Drive.
+            driveAccounts.forEach { a ->
+                val title = if (driveAccounts.size > 1) "Index Google Drive (${a.email})" else "Index Google Drive"
+                entry("Search", title, "drive cloud google") {
+                    val id = DriveFileSystem.idFor(a.email)
+                    val on = id in s.searchIndexNetwork
+                    GroupRow(
+                        title,
+                        Icons.Rounded.Cloud,
+                        Accent.Blue.tone(),
+                        subtitle = networkIndexText(
+                            on, netStatus[id],
+                            off = "Off. Search asks Drive each time, which is slower and only matches the starts of words",
+                            what = "My Drive: ",
+                        ),
+                        onClick = { c.settings.setSearchIndexNetwork(id, !on) },
+                        trailing = { Switch(checked = on, onCheckedChange = { c.settings.setSearchIndexNetwork(id, it) }) },
+                    )
+                }
+            }
+            entry("Search", "Update index now", "refresh rebuild reindex scan update") {
+                GroupRow(
+                    "Update index now", Icons.Rounded.Refresh, Accent.Blue.tone(),
+                    subtitle = if (netStatus.isNotEmpty())
+                        "Every folder, network and Drive ones too. It also updates by itself: when you search, and every few hours"
+                    else "It also updates by itself: when you search, and every few hours",
+                    onClick = { c.index.refreshAll() },
+                )
+            }
+        }
+        entry("Search", "Excluded from search", "exclude exclusions ignore skip hide") {
+            GroupRow(
+                "Excluded from search", Icons.Rounded.SearchOff, Accent.Slate.tone(),
+                subtitle = s.searchExcluded.size.let { n ->
+                    if (n == 0) "Nothing. Exclude a file or folder from its ⋮ menu"
+                    else if (n == 1) "1 file or folder" else "$n files and folders"
+                },
+                onClick = { nav.push(Route.SearchExclusions) },
+            )
+        }
+        entry("Search", "Clear recent searches", "history recent searches clear delete") {
+            GroupRow(
+                "Clear recent searches", Icons.Rounded.History, Accent.Slate.tone(),
+                subtitle = if (s.recentSearches.isEmpty()) "None saved" else s.recentSearches.take(3).joinToString(", "),
+                onClick = c.settings::clearRecentSearches,
+            )
+        }
+
+        entry("Access", "All files access", "permission storage manage access allow") {
+            GroupRow(
+                "All files access", Icons.Rounded.FolderSpecial,
+                if (access) Accent.Green.tone() else Accent.Amber.tone(),
+                subtitle = if (access) "Allowed" else "Not allowed: tap to open system settings",
+                onClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        context.startActivity(
+                            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")),
+                        )
+                    }
+                },
+            )
+        }
+        val (rootTitle, rootSub) = when (val r = root) {
+            is RootState.Granted -> "Root access granted" to "${r.provider}${r.version?.let { " $it" } ?: ""}" +
+                (rootInfo?.let { "\n$it" } ?: "")
+            RootState.Checking -> "Root access" to "Checking…"
+            is RootState.NotGranted -> "Root access not granted" to when {
+                manager != null -> "Allow Trydent Files in ${manager!!.label}, then tap Grant."
+                r.suPresent -> "su found. Tap Grant to request access."
+                else -> "If this device is rooted, tap Grant to request access."
+            }
+            RootState.Unknown -> "Root access" to "Tap to check"
+        }
+        entry("Access", rootTitle, "root su superuser magisk kernelsu apatch grant access") {
+            GroupRow(
+                rootTitle,
+                if (root is RootState.Granted) Icons.Rounded.VerifiedUser else Icons.Rounded.Security,
+                if (root is RootState.Granted) Accent.Green.tone() else Accent.Red.tone(),
+                subtitle = rootSub,
+                onClick = { c.rootAccess.grant() },
+                trailing = if (root is RootState.Granted) null else {
+                    { FilledTonalButton(onClick = { c.rootAccess.grant() }) { Text("Grant") } }
+                },
+            )
+        }
+        entry("Access", "Root manager", "root manager magisk kernelsu apatch link") {
+            val m = manager
+            GroupRow(
+                "Root manager",
+                Icons.Rounded.AdminPanelSettings,
+                if (m != null) Accent.Amber.tone() else Accent.Slate.tone(),
+                subtitle = if (m != null) "${m.label} · ${m.pkg}\n${m.sourceText()}"
+                else "Not found. If yours is hidden or renamed, link it here.",
+                onClick = c.rootAccess::openManager,
+                trailing = {
+                    TextButton(onClick = { c.rootAccess.showDialog(RootDialog.Link(openAfter = false)) }) {
+                        Text(if (s.linkedManager != null) "Change" else "Link")
+                    }
+                },
+            )
+        }
+
+        entry(
+            "Backup and restore", "Export settings",
+            "backup export save transfer Save your settings, categories, default apps and connections to a file. Passwords aren't included",
+        ) {
+            GroupRow(
+                "Export settings", Icons.Rounded.Upload, Accent.Blue.tone(),
+                subtitle = "Save your settings, categories, default apps and connections to a file. Passwords aren't included",
+                onClick = { exportLauncher.launch(c.backup.fileName()) },
+            )
+        }
+        entry(
+            "Backup and restore", "Import settings",
+            "restore import backup transfer Restore from an exported file, on this phone or another",
+        ) {
+            GroupRow(
+                "Import settings", Icons.Rounded.Download, Accent.Teal.tone(),
+                subtitle = "Restore from an exported file, on this phone or another",
+                onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+            )
+        }
+
+        entry("About", "Trydent Files", "about version build app info") {
+            GroupRow(
+                "Trydent Files", Icons.Rounded.Info, Accent.Blue.tone(),
+                subtitle = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            )
+        }
+        entry(
+            "About", "Open source libraries",
+            "licenses libraries credits open source gpl Jetpack Compose, Material 3, libsu, Coil, telephoto, smbj, sshj, BouncyCastle, Markdown renderer",
+        ) {
+            GroupRow(
+                "Open source libraries", Icons.Rounded.Contrast, Accent.Slate.tone(),
+                subtitle = "Jetpack Compose, Material 3, libsu, Coil, telephoto, smbj, sshj, BouncyCastle, Markdown renderer",
+            )
+        }
+    }
+
+    val words = remember(query) { searchWords(query) }
+    val searchingNow = searching && words.isNotEmpty()
+    val shown = if (searchingNow) entries.filter { it.matches(words) } else entries.filter { !it.searchOnly }
+    // In order of first appearance, so sections keep their usual order.
+    val groups = shown.groupBy { it.section }.entries.toList()
+
+    Scaffold(
+        // Off while searching, so scrolling results doesn't move the large bar's collapse state.
+        modifier = if (searching) Modifier else Modifier.nestedScroll(scroll.nestedScrollConnection),
+        topBar = {
+            Crossfade(targetState = searching, animationSpec = tween(150), label = "settingsBar") { inSearch ->
+                if (inSearch) {
+                    TopAppBar(
+                        title = {
+                            SearchField(
+                                value = field,
+                                onValue = { field = it },
+                                focus = focus,
+                                onSearch = { keyboard?.hide() },
+                            )
+                        },
+                        navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Close search", onClick = ::exitSearch) },
+                        actions = {
+                            if (query.isNotEmpty()) TipIconButton(Icons.Rounded.Close, "Clear", onClick = {
+                                field = TextFieldValue("")
+                                focus.requestFocus()
+                            })
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                    )
+                } else {
+                    LargeTopAppBar(
+                        title = { Text("Settings") },
+                        actions = { TipIconButton(Icons.Rounded.Search, "Search settings", onClick = { searching = true; focusPending = true }) },
+                        scrollBehavior = scroll,
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        ),
+                    )
+                }
+            }
         },
     ) { pad ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().widthIn(max = 960.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding(), bottom = 96.dp),
-        ) {
-            // Counted as they're added, so a section can be scrolled to by name.
-            var n = 0
-            fun section(title: String) { sectionAt[title.lowercase()] = n++; item(key = title) { SectionHeader(title) } }
-            fun row(content: @Composable LazyItemScope.() -> Unit) { n++; item(content = content) }
-            section("Appearance")
-            row {
-                GroupCard {
-                    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(6.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                            Text("Theme", style = MaterialTheme.typography.titleMedium)
-                            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                                ThemeMode.entries.forEachIndexed { i, mode ->
-                                    SegmentedButton(
-                                        selected = s.themeMode == mode,
-                                        onClick = { c.settings.setThemeMode(mode) },
-                                        shape = SegmentedButtonDefaults.itemShape(i, ThemeMode.entries.size),
-                                    ) { Text(mode.name) }
-                                }
-                            }
-                        }
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        GroupRow(
-                            "Dynamic color", Icons.Rounded.Palette, Accent.Purple.tone(),
-                            subtitle = "Match your wallpaper colors",
-                            onClick = { c.settings.setDynamicColor(!s.dynamicColor) },
-                            trailing = { Switch(checked = s.dynamicColor, onCheckedChange = c.settings::setDynamicColor) },
-                        )
-                    }
-                    GroupRow(
-                        "Pure black", Icons.Rounded.DarkMode, Accent.Slate.tone(),
-                        subtitle = "Black background in dark theme",
-                        onClick = { c.settings.setPureBlack(!s.pureBlack) },
-                        trailing = { Switch(checked = s.pureBlack, onCheckedChange = c.settings::setPureBlack) },
-                    )
-                    GroupRow(
-                        "Navigation haptics", Icons.Rounded.Vibration, Accent.Orange.tone(),
-                        subtitle = "A light tap under your finger when you switch tabs",
-                        onClick = { c.settings.setNavHaptics(!s.navHaptics) },
-                        trailing = { Switch(checked = s.navHaptics, onCheckedChange = c.settings::setNavHaptics) },
-                    )
-                }
-            }
-
-            section("Home")
-            row {
-                GroupCard {
-                    GroupRow(
-                        "Storage card", Icons.Rounded.PieChart, Accent.Teal.tone(),
-                        subtitle = "${s.storageCardStyle.label}: ${s.storageCardStyle.description}",
-                        onClick = { storageStyleSheet = true },
-                    )
-                    GroupRow(
-                        "Category view", Icons.Rounded.AccountTree, Accent.Blue.tone(),
-                        subtitle = "${s.categoryView.label}: ${s.categoryView.description}",
-                        onClick = { categoryViewSheet = true },
-                    )
-                    val changed = s.categoryOrder != null && s.categoryOrder != CategoryLayout.defaultKeys
-                    GroupRow(
-                        "Reset categories", Icons.Rounded.Category, Accent.Purple.tone(),
-                        subtitle = when {
-                            !changed -> "The standard ${CategoryLayout.defaults.size}. Long-press a category on Home to change them"
-                            s.categories.isEmpty() -> "Hidden on Home. Tap to bring back the standard ${CategoryLayout.defaults.size}"
-                            else -> "Changed (${s.categories.size} on Home). Tap for the standard ${CategoryLayout.defaults.size} in their usual order"
-                        },
-                        onClick = { if (changed) resetCategoriesDialog = true else c.ops.message("Categories are already the standard ones") },
-                    )
-                }
-            }
-
-            section("Browsing")
-            row {
-                GroupCard {
-                    GroupRow(
-                        "Open at start", Icons.Rounded.Home, Accent.Green.tone(),
-                        subtitle = s.startFolder?.let { startFolderText(c, it, volumes) } ?: "Home",
-                        onClick = { startDialog = true },
-                    )
-                    GroupRow(
-                        "Show hidden files", Icons.Rounded.Visibility, Accent.Blue.tone(),
-                        subtitle = "Files and folders starting with a dot",
-                        onClick = { c.settings.setShowHidden(!s.showHidden) },
-                        trailing = { Switch(checked = s.showHidden, onCheckedChange = c.settings::setShowHidden) },
-                    )
-                    GroupRow(
-                        "Folders first", Icons.Rounded.Folder, Accent.Teal.tone(),
-                        onClick = { c.settings.setFoldersFirst(!s.foldersFirst) },
-                        trailing = { Switch(checked = s.foldersFirst, onCheckedChange = c.settings::setFoldersFirst) },
-                    )
-                    GroupRow(
-                        "Default sort order", Icons.AutoMirrored.Rounded.Sort, Accent.Orange.tone(),
-                        subtitle = s.defaultSort.label + "\nFor folders you haven't sorted yourself",
-                        onClick = { sortDialog = true },
-                    )
-                    GroupRow(
-                        "Forget folder sort orders", Icons.Rounded.RestartAlt, Accent.Slate.tone(),
-                        subtitle = if (folderOrders.isEmpty()) "No folder has its own order"
-                        else "${folderOrders.size} folder${if (folderOrders.size == 1) "" else "s"} sorted their own way",
-                        onClick = { if (folderOrders.isNotEmpty()) c.folderSort.resetAll() },
-                    )
-                    GroupRow(
-                        "Two panes when unfolded", Icons.Rounded.VerticalSplit, Accent.Blue.tone(),
-                        subtitle = "Two folders side by side on wide screens, for quick copies between them",
-                        onClick = { c.settings.setDualPane(!s.dualPane) },
-                        trailing = { Switch(checked = s.dualPane, onCheckedChange = c.settings::setDualPane) },
-                    )
-                }
-            }
-
-            section("Opening files")
-            row {
-                GroupCard {
-                    val builtIns = listOfNotNull(
-                        "pictures".takeIf { s.builtInViewer }, "PDFs".takeIf { s.pdfViewer }, "audio".takeIf { s.audioPlayer }, "video".takeIf { s.videoPlayer }, "text".takeIf { s.textEditor },
-                    )
-                    GroupRow(
-                        "Default apps and viewers", Icons.AutoMirrored.Rounded.OpenInNew, Accent.Green.tone(),
-                        subtitle = (if (builtIns.isEmpty()) "Built-in viewers off" else "Built-in viewers for " + builtIns.joinToString(", ")) +
-                            "\n" + when (s.defaultApps.size) {
-                                0 -> "No default apps set"
-                                1 -> "1 file type has a default app"
-                                else -> "${s.defaultApps.size} file types have a default app"
-                            },
-                        onClick = { nav.push(Route.DefaultApps) },
-                    )
-                }
-            }
-
-            section("Search")
-            row {
-                GroupCard {
-                    val idx = indexStatus
-                    GroupRow(
-                        "Search index", Icons.Rounded.Bolt, if (s.searchIndex) Accent.Green.tone() else Accent.Slate.tone(),
-                        subtitle = when {
-                            !s.searchIndex -> "Off. Searching everything uses Android's media index, which skips hidden files."
-                            idx is IndexStatus.Building -> "Building… ${"%,d".format(idx.entries)} files and folders"
-                            idx is IndexStatus.Ready -> "${"%,d".format(idx.files)} files, ${"%,d".format(idx.dirs)} folders · " +
-                                "${Format.size(idx.bytes)}\nUpdated ${Format.date(idx.builtAt)}"
-                            idx is IndexStatus.Failed -> "Couldn't build: ${idx.message}"
-                            else -> "Loading…"
-                        },
-                        onClick = { c.settings.setSearchIndex(!s.searchIndex) },
-                        trailing = { Switch(checked = s.searchIndex, onCheckedChange = c.settings::setSearchIndex) },
-                    )
-                    if (s.searchIndex) {
-                        GroupRow(
-                            "Include system files", Icons.Rounded.Memory, Accent.Red.tone(),
-                            subtitle = if (root is RootState.Granted) "/system, /vendor, /product and /data/adb, read with root"
-                            else "Needs root access",
-                            onClick = { if (root is RootState.Granted) c.settings.setSearchIndexSystem(!s.searchIndexSystem) },
-                            trailing = {
-                                Switch(
-                                    checked = s.searchIndexSystem && root is RootState.Granted,
-                                    enabled = root is RootState.Granted,
-                                    onCheckedChange = c.settings::setSearchIndexSystem,
-                                )
-                            },
-                        )
-                        // Network locations: each indexed on its own, if the user wants.
-                        connections.forEach { conn ->
-                            val on = conn.fsId in s.searchIndexNetwork
-                            GroupRow(
-                                "Index ${conn.name}",
-                                if (conn.type == NetType.Smb) Icons.Rounded.Lan else Icons.Rounded.Terminal,
-                                if (conn.type == NetType.Smb) Accent.Teal.tone() else Accent.Purple.tone(),
-                                subtitle = networkIndexText(on, netStatus[conn.fsId]),
-                                onClick = { c.settings.setSearchIndexNetwork(conn.fsId, !on) },
-                                trailing = { Switch(checked = on, onCheckedChange = { c.settings.setSearchIndexNetwork(conn.fsId, it) }) },
+        CompositionLocalProvider(LocalSearchHighlight provides (if (searchingNow) words else emptyList())) {
+            LazyColumn(
+                state = if (searching) searchListState else listState,
+                modifier = Modifier.fillMaxSize().widthIn(max = 960.dp).then(if (searching) Modifier.imePadding() else Modifier),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding(), bottom = 96.dp),
+            ) {
+                if (searchingNow && groups.isEmpty()) {
+                    item(key = "none") {
+                        Column(
+                            Modifier.fillMaxWidth().padding(top = 96.dp, start = 16.dp, end = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(
+                                Icons.Rounded.SearchOff, null, Modifier.size(64.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                "No settings match “${query.trim()}”",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
                             )
                         }
-                        // Google Drive: My Drive, read whole in a few requests. "Shared with me" is still asked of Drive.
-                        driveAccounts.forEach { a ->
-                            val id = DriveFileSystem.idFor(a.email)
-                            val on = id in s.searchIndexNetwork
-                            GroupRow(
-                                if (driveAccounts.size > 1) "Index Google Drive (${a.email})" else "Index Google Drive",
-                                Icons.Rounded.Cloud,
-                                Accent.Blue.tone(),
-                                subtitle = networkIndexText(
-                                    on, netStatus[id],
-                                    off = "Off. Search asks Drive each time, which is slower and only matches the starts of words",
-                                    what = "My Drive: ",
-                                ),
-                                onClick = { c.settings.setSearchIndexNetwork(id, !on) },
-                                trailing = { Switch(checked = on, onCheckedChange = { c.settings.setSearchIndexNetwork(id, it) }) },
-                            )
-                        }
-                        GroupRow(
-                            "Update index now", Icons.Rounded.Refresh, Accent.Blue.tone(),
-                            subtitle = if (netStatus.isNotEmpty())
-                                "Every folder, network and Drive ones too. It also updates by itself: when you search, and every few hours"
-                            else "It also updates by itself: when you search, and every few hours",
-                            onClick = { c.index.refreshAll() },
-                        )
                     }
-                    GroupRow(
-                        "Excluded from search", Icons.Rounded.SearchOff, Accent.Slate.tone(),
-                        subtitle = s.searchExcluded.size.let { n ->
-                            if (n == 0) "Nothing. Exclude a file or folder from its ⋮ menu"
-                            else if (n == 1) "1 file or folder" else "$n files and folders"
-                        },
-                        onClick = { nav.push(Route.SearchExclusions) },
-                    )
-                    GroupRow(
-                        "Clear recent searches", Icons.Rounded.History, Accent.Slate.tone(),
-                        subtitle = if (s.recentSearches.isEmpty()) "None saved" else s.recentSearches.take(3).joinToString(", "),
-                        onClick = c.settings::clearRecentSearches,
-                    )
                 }
-            }
-
-            section("Access")
-            row {
-                GroupCard {
-                    GroupRow(
-                        "All files access", Icons.Rounded.FolderSpecial,
-                        if (access) Accent.Green.tone() else Accent.Amber.tone(),
-                        subtitle = if (access) "Allowed" else "Not allowed: tap to open system settings",
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")),
-                                )
-                            }
-                        },
-                    )
-                    val (rootTitle, rootSub) = when (val r = root) {
-                        is RootState.Granted -> "Root access granted" to "${r.provider}${r.version?.let { " $it" } ?: ""}" +
-                            (rootInfo?.let { "\n$it" } ?: "")
-                        RootState.Checking -> "Root access" to "Checking…"
-                        is RootState.NotGranted -> "Root access not granted" to when {
-                            manager != null -> "Allow Trydent Files in ${manager!!.label}, then tap Grant."
-                            r.suPresent -> "su found. Tap Grant to request access."
-                            else -> "If this device is rooted, tap Grant to request access."
-                        }
-                        RootState.Unknown -> "Root access" to "Tap to check"
+                groups.forEachIndexed { i, (section, rows) ->
+                    // Two items per section (header, card): a section can be scrolled to by name in the normal list.
+                    if (!searchingNow) sectionAt[section.lowercase()] = i * 2
+                    item(key = "h:$section") { SectionHeader(section, Modifier.animateItem()) }
+                    item(key = "g:$section") {
+                        GroupCard(Modifier.animateItem()) { rows.forEach { it.content() } }
                     }
-                    GroupRow(
-                        rootTitle,
-                        if (root is RootState.Granted) Icons.Rounded.VerifiedUser else Icons.Rounded.Security,
-                        if (root is RootState.Granted) Accent.Green.tone() else Accent.Red.tone(),
-                        subtitle = rootSub,
-                        onClick = { c.rootAccess.grant() },
-                        trailing = if (root is RootState.Granted) null else {
-                            { FilledTonalButton(onClick = { c.rootAccess.grant() }) { Text("Grant") } }
-                        },
-                    )
-                    val m = manager
-                    GroupRow(
-                        "Root manager",
-                        Icons.Rounded.AdminPanelSettings,
-                        if (m != null) Accent.Amber.tone() else Accent.Slate.tone(),
-                        subtitle = if (m != null) "${m.label} · ${m.pkg}\n${m.sourceText()}"
-                        else "Not found. If yours is hidden or renamed, link it here.",
-                        onClick = c.rootAccess::openManager,
-                        trailing = {
-                            TextButton(onClick = { c.rootAccess.showDialog(RootDialog.Link(openAfter = false)) }) {
-                                Text(if (s.linkedManager != null) "Change" else "Link")
-                            }
-                        },
-                    )
-                }
-            }
-
-            section("Backup and restore")
-            row {
-                GroupCard {
-                    GroupRow(
-                        "Export settings", Icons.Rounded.Upload, Accent.Blue.tone(),
-                        subtitle = "Save your settings, categories, default apps and connections to a file. Passwords aren't included",
-                        onClick = { exportLauncher.launch(c.backup.fileName()) },
-                    )
-                    GroupRow(
-                        "Import settings", Icons.Rounded.Download, Accent.Teal.tone(),
-                        subtitle = "Restore from an exported file, on this phone or another",
-                        onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
-                    )
-                }
-            }
-
-            section("About")
-            row {
-                GroupCard {
-                    GroupRow(
-                        "Trydent Files", Icons.Rounded.Info, Accent.Blue.tone(),
-                        subtitle = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                    )
-                    GroupRow(
-                        "Open source libraries", Icons.Rounded.Contrast, Accent.Slate.tone(),
-                        subtitle = "Jetpack Compose, Material 3, libsu, Coil, telephoto, smbj, sshj, BouncyCastle, Markdown renderer",
-                    )
                 }
             }
         }
@@ -730,4 +895,29 @@ private fun networkIndexText(
     }
     st is IndexStatus.Failed -> "Couldn't index: ${st.message}"
     else -> "Starting…"
+}
+
+/** The query box in the search bar: bare text on the bar, the way search reads in a Material app. */
+@Composable
+private fun SearchField(value: TextFieldValue, onValue: (TextFieldValue) -> Unit, focus: FocusRequester, onSearch: () -> Unit) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValue,
+        singleLine = true,
+        textStyle = MaterialTheme.typography.titleLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+        decorationBox = { inner ->
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (value.text.isEmpty()) Text(
+                    "Search settings",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                inner()
+            }
+        },
+    )
 }

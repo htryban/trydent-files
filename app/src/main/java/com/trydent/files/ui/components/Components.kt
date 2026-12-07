@@ -37,6 +37,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -103,6 +109,48 @@ fun GroupCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.()
     )
 }
 
+/** Normalised query words to draw in the primary colour in [GroupRow] text (Settings search); empty elsewhere. */
+val LocalSearchHighlight = compositionLocalOf<List<String>> { emptyList() }
+
+/** Lowercase, accents stripped, anything but letters and digits turned into a space: what search matches on. */
+fun normalizeSearchText(s: String): String =
+    java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+        .filter { Character.getType(it) != Character.NON_SPACING_MARK.toInt() }
+        .lowercase()
+        .map { if (it.isLetterOrDigit()) it else ' ' }
+        .joinToString("")
+
+/**
+ * [text] with the start of every word that begins with one of [words] drawn bold in the primary colour.
+ * Accent stripping keeps the length of each character, so positions in the normalised text map straight back.
+ */
+@Composable
+fun highlighted(text: String, words: List<String>): AnnotatedString {
+    if (words.isEmpty()) return AnnotatedString(text)
+    val color = MaterialTheme.colorScheme.primary
+    return remember(text, words, color) {
+        // Per-char normalising (not whole-string NFD) so indexes stay aligned with [text].
+        val norm = buildString {
+            for (ch in text) {
+                val d = java.text.Normalizer.normalize(ch.toString(), java.text.Normalizer.Form.NFD)
+                    .filter { Character.getType(it) != Character.NON_SPACING_MARK.toInt() }
+                    .lowercase()
+                append(if (d.length == 1 && d[0].isLetterOrDigit()) d[0] else ' ')
+            }
+        }
+        buildAnnotatedString {
+            append(text)
+            var i = 0
+            while (i < norm.length) {
+                if (norm[i] == ' ' || (i > 0 && norm[i - 1] != ' ')) { i++; continue }
+                val hit = words.filter { norm.startsWith(it, i) }.maxOfOrNull { it.length }
+                if (hit != null) addStyle(SpanStyle(color = color, fontWeight = FontWeight.SemiBold), i, i + hit)
+                i++
+            }
+        }
+    }
+}
+
 @Composable
 fun GroupRow(
     title: String,
@@ -128,10 +176,11 @@ fun GroupRow(
             IconTile(icon, tone, size = 40.dp)
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val hl = LocalSearchHighlight.current
+                Text(highlighted(title, hl), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (subtitle != null) {
                     Text(
-                        subtitle,
+                        highlighted(subtitle, hl),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,

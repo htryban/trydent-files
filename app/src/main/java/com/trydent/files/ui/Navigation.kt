@@ -86,6 +86,8 @@ class NavState(
     var dual by mutableStateOf(false)
     /** A Settings section to scroll to (its key), until Settings has. */
     var settingsSection by mutableStateOf<String?>(null)
+    /** A query to open Settings' search with (debug hook), until Settings has. */
+    var settingsQuery by mutableStateOf<String?>(null)
     /** An item to scroll to and highlight once its folder's screen has listed it (see [Navigator.reveal]). */
     var pendingReveal by mutableStateOf<RevealRequest?>(null)
 
@@ -188,6 +190,11 @@ class Navigator(private val state: NavState, val pane: Int) {
         get() = state.settingsSection
         set(v) { state.settingsSection = v }
 
+    /** Settings' search query to open with (debug hook); Settings clears it once it has. */
+    var settingsQuery: String?
+        get() = state.settingsQuery
+        set(v) { state.settingsQuery = v }
+
     /** Returns false when there is nothing left to pop. */
     fun back(): Boolean {
         val s = stack
@@ -249,7 +256,7 @@ class Navigator(private val state: NavState, val pane: Int) {
     }
 }
 
-/** Debug hook: "tab:<Tab>", "browse:<fsId>:<path>", "text:<fsId>:<path>", "category:<Category>", "modules", "lsposed", "apks", "apk:<path>", "modzips", "modzip:<path>", "storagemap", "applogs", "applogs:<pkg>", "pdf:<fsId>:<path>", "search", "settings:<section>", "exclusions", "pane:<0|1>", "back". */
+/** Debug hook: "tab:<Tab>", "browse:<fsId>:<path>", "text:<fsId>:<path>", "category:<Category>", "modules", "lsposed", "apks", "apk:<path>", "modzips", "modzip:<path>", "storagemap", "applogs", "applogs:<pkg>", "pdf:<fsId>:<path>", "search", "settings:<section>", "settingsearch:<query>", "exclusions", "pane:<0|1>", "back". */
 fun Navigator.debugCommand(cmd: String, state: NavState) {
     val (verb, arg) = cmd.substringBefore(':') to cmd.substringAfter(':', "")
     when (verb) {
@@ -279,6 +286,12 @@ fun Navigator.debugCommand(cmd: String, state: NavState) {
         }
         "search" -> search()
         "settings" -> openSettings(arg)
+        "settingsearch" -> {
+            val s = state.stack(Tab.Settings, pane)
+            while (s.size > 1) s.removeAt(s.lastIndex)
+            state.tab = Tab.Settings
+            state.settingsQuery = arg
+        }
         "exclusions" -> { openSettings("search"); push(Route.SearchExclusions) }
         "pane" -> arg.toIntOrNull()?.takeIf { it in 0..1 }?.let { state.activePane = it }
         "back" -> back()

@@ -18,14 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.SwipeVertical
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QuestionMark
-import androidx.compose.material.icons.rounded.WrapText
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -34,7 +27,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
@@ -130,50 +122,7 @@ fun DefaultAppsScreen() {
         ) {
             item { SectionHeader("Built-in viewers") }
             item {
-                GroupCard {
-                    GroupRow(
-                        "Open pictures in Trydent Files", Icons.Rounded.PhotoLibrary, Accent.Green.tone(),
-                        subtitle = "Swipe through and zoom in. Off: another app",
-                        onClick = { c.settings.setBuiltInViewer(!s.builtInViewer) },
-                        trailing = { Switch(checked = s.builtInViewer, onCheckedChange = c.settings::setBuiltInViewer) },
-                    )
-                    GroupRow(
-                        "Open PDFs in Trydent Files", Icons.Rounded.PictureAsPdf, Accent.Red.tone(),
-                        subtitle = "Scroll, zoom and search pages. Off: another app",
-                        onClick = { c.settings.setPdfViewer(!s.pdfViewer) },
-                        trailing = { Switch(checked = s.pdfViewer, onCheckedChange = c.settings::setPdfViewer) },
-                    )
-                    GroupRow(
-                        "Open audio in Trydent Files", Icons.Rounded.MusicNote, Accent.Orange.tone(),
-                        subtitle = "Plays in the background, with a queue. Off: another app",
-                        onClick = { c.settings.setAudioPlayer(!s.audioPlayer) },
-                        trailing = { Switch(checked = s.audioPlayer, onCheckedChange = c.settings::setAudioPlayer) },
-                    )
-                    GroupRow(
-                        "Open videos in Trydent Files", Icons.Rounded.Movie, Accent.Purple.tone(),
-                        subtitle = "Subtitles, picture-in-picture, resumes where you stopped. Off: another app",
-                        onClick = { c.settings.setVideoPlayer(!s.videoPlayer) },
-                        trailing = { Switch(checked = s.videoPlayer, onCheckedChange = c.settings::setVideoPlayer) },
-                    )
-                    GroupRow(
-                        "Swipe for brightness and volume", Icons.Rounded.SwipeVertical, Accent.Purple.tone(),
-                        subtitle = "In the video player: left side brightness, right side volume",
-                        onClick = { c.settings.setVideoSwipeControls(!s.videoSwipeControls) },
-                        trailing = { Switch(checked = s.videoSwipeControls, onCheckedChange = c.settings::setVideoSwipeControls) },
-                    )
-                    GroupRow(
-                        "Open text files in Trydent Files", Icons.Rounded.EditNote, Accent.Teal.tone(),
-                        subtitle = "Scripts, settings files, Markdown and code. Off: another app",
-                        onClick = { c.settings.setTextEditor(!s.textEditor) },
-                        trailing = { Switch(checked = s.textEditor, onCheckedChange = c.settings::setTextEditor) },
-                    )
-                    GroupRow(
-                        "Wrap long lines", Icons.Rounded.WrapText, Accent.Slate.tone(),
-                        subtitle = "In the text editor. Off: long lines scroll sideways",
-                        onClick = { c.settings.setTextWrap(!s.textWrap) },
-                        trailing = { Switch(checked = s.textWrap, onCheckedChange = c.settings::setTextWrap) },
-                    )
-                }
+                GroupCard { builtInViewerEntries(c, s).forEach { it.content() } }
             }
 
             item {
