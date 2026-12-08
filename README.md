@@ -3,8 +3,8 @@
 A Material 3 file manager for Android, in the spirit of Google Files. It adds root browsing,
 a two-pane layout for foldables and tablets, and fast file name search.
 
-Work in progress (0.1.0). Local and root storage, network shares (SMB, SFTP, WebDAV, FTP/FTPS)
-and Google Drive work today. Dropbox and OneDrive are built but not yet tested against real accounts.
+Local and root storage, network shares (SMB, SFTP, WebDAV, FTP/FTPS) and Google Drive work
+today. Dropbox and OneDrive are built but not yet tested against real accounts.
 
 ## Features
 
@@ -42,6 +42,12 @@ and Google Drive work today. Dropbox and OneDrive are built but not yet tested a
   The Home screen asks for it.
 - Root (KernelSU, KernelSU Next, Magisk or APatch) is optional; it's only for root browsing and
   the module views
+
+## Install
+
+Download the APK from the [latest release](https://github.com/htryban/trydent-files/releases/latest)
+and open it on your phone (allow your browser or file manager to install apps when asked).
+After that, new versions show up as a banner inside the app.
 
 ## Building
 
