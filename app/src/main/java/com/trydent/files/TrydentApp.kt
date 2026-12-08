@@ -18,7 +18,16 @@ import com.trydent.files.core.cloud.drive.DriveAccounts
 import com.trydent.files.core.cloud.drive.DriveFileSystem
 import com.trydent.files.core.cloud.drive.DriveThumbFetcher
 import com.trydent.files.core.cloud.drive.DriveThumbKeyer
+import com.trydent.files.core.cloud.dropbox.DropboxBackend
+import com.trydent.files.core.cloud.onedrive.OneDriveBackend
+import com.trydent.files.core.cloud.oauth.CloudAccounts
+import com.trydent.files.core.cloud.oauth.CloudKeys
+import com.trydent.files.core.cloud.oauth.CloudKind
+import com.trydent.files.core.cloud.oauth.CloudOAuth
+import com.trydent.files.core.cloud.oauth.CloudThumbFetcher
+import com.trydent.files.core.cloud.oauth.CloudThumbKeyer
 import com.trydent.files.core.net.NetConnection
+import com.trydent.files.core.net.NetSecretStore
 import com.trydent.files.core.net.NetworkConnections
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -36,6 +45,7 @@ import com.trydent.files.core.settings.FolderSortStore
 import com.trydent.files.core.settings.SettingsBackup
 import com.trydent.files.core.settings.SettingsRepository
 import com.trydent.files.core.storage.CategoryRepository
+import com.trydent.files.core.update.Updater
 import com.trydent.files.core.storage.StorageMapHolder
 import com.trydent.files.core.storage.StorageOverview
 import com.trydent.files.core.storage.StorageRepository
@@ -71,6 +81,12 @@ class AppContainer(val context: Context) {
     val fileSystems = FileSystems(localFs, rootFs)
     /** Connected Google Drive accounts; registers one file system per account. */
     val drive = DriveAccounts(context, fileSystems, scope)
+    /** Dropbox and OneDrive: sign-in, saved client ids, and one set of accounts each. */
+    val cloudKeys = CloudKeys(context, scope)
+    val oauth = CloudOAuth(context, scope, cloudKeys)
+    private val cloudSecrets = NetSecretStore(context, "cloud-secrets.json")
+    val dropbox = CloudAccounts(CloudKind.Dropbox, context, fileSystems, scope, oauth, cloudSecrets, DropboxBackend)
+    val onedrive = CloudAccounts(CloudKind.OneDrive, context, fileSystems, scope, oauth, cloudSecrets, OneDriveBackend)
     /** Saved SMB and SFTP connections; registers one file system per connection. */
     val network = NetworkConnections(context, fileSystems, scope)
     val storage = StorageRepository(context)
@@ -103,8 +119,15 @@ class AppContainer(val context: Context) {
     val audio = AudioController(context) { ops.message(it) }
     /** The built-in video player: its session and in-process ExoPlayer, while a video is open. */
     val video = VideoController(context, fileSystems) { ops.message(it) }
+    /** In-app updates from GitHub Releases; its state feeds Home's banner and Settings › About. */
+    val updater = Updater(context, settings, ops, scope)
 
     init {
+        // A sign-in that came back after the process had died still gets finished.
+        oauth.onOrphan = { kind, tokens ->
+            accounts(kind).signedIn(tokens)
+            ops.done("Connected")
+        }
         // Module lists follow the grant; the manager lookup reruns when root arrives (Magisk can
         // only be found through its database once root is granted).
         scope.launch {
@@ -118,8 +141,9 @@ class AppContainer(val context: Context) {
             combine(
                 settings.settings,
                 root.state.map { it is RootState.Granted }.distinctUntilChanged(),
-                combine(network.connections, drive.accounts) { nets, accounts ->
-                    nets.mapTo(HashSet()) { it.fsId } + accounts.map { DriveFileSystem.idFor(it.email) }
+                combine(network.connections, drive.accounts, dropbox.accounts, onedrive.accounts) { nets, accounts, dbx, od ->
+                    nets.mapTo(HashSet()) { it.fsId } + accounts.map { DriveFileSystem.idFor(it.email) } +
+                        dbx.map { dropbox.fsId(it.id) } + od.map { onedrive.fsId(it.id) }
                 }.distinctUntilChanged(),
             ) { s, granted, connected ->
                 IndexConfig(s.searchIndex, s.searchIndexSystem && granted, s.searchExcluded, s.searchIndexNetwork intersect connected, settings.loaded.value)
@@ -131,6 +155,12 @@ class AppContainer(val context: Context) {
         }
         // Our own changes reach the index right away; the rest is picked up on refresh.
         scope.launch { ops.changes.collect { index.changed(it) } }
+    }
+
+    /** The accounts of one OAuth cloud provider. */
+    fun accounts(kind: CloudKind): CloudAccounts = when (kind) {
+        CloudKind.Dropbox -> dropbox
+        CloudKind.OneDrive -> onedrive
     }
 
     /** Ask for root and remember a grant, so later launches reconnect without asking. */
@@ -145,12 +175,20 @@ class TrydentApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         container = AppContainer(this)
+        container.updater.start()
         FileOpener.cleanCache(this)
         container.scope.launch {
             // Reconnect silently if root was granted before; otherwise only look around.
             if (container.settings.load().rootEnabled) container.root.request() else container.root.probe()
         }
+    }
+
+    companion object {
+        /** For debug hooks that have no container at hand. */
+        lateinit var instance: TrydentApp
+            private set
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
@@ -161,6 +199,8 @@ class TrydentApp : Application(), SingletonImageLoader.Factory {
                 add(if (android.os.Build.VERSION.SDK_INT >= 28) AnimatedImageDecoder.Factory() else GifDecoder.Factory())
                 add(DriveThumbFetcher.Factory { container.fileSystems })
                 add(DriveThumbKeyer())
+                add(CloudThumbFetcher.Factory { container.fileSystems })
+                add(CloudThumbKeyer())
             }
             .crossfade(true)
             .build()

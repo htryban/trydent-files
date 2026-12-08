@@ -1,5 +1,8 @@
 package com.trydent.files.ui.settings
 
+import com.trydent.files.core.cloud.oauth.CloudKind
+import com.trydent.files.ui.network.accent
+import com.trydent.files.ui.network.icon
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
@@ -107,6 +110,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.trydent.files.BuildConfig
+import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.SystemUpdate
+import com.trydent.files.core.update.CheckPhase
+import com.trydent.files.core.update.InstallPhase
+import com.trydent.files.ui.update.downloadingText
 import com.trydent.files.LocalAppContainer
 import com.trydent.files.core.root.RootDialog
 import com.trydent.files.core.root.RootState
@@ -116,6 +125,8 @@ import com.trydent.files.ui.components.GroupCard
 import com.trydent.files.ui.components.GroupRow
 import com.trydent.files.ui.components.SectionHeader
 import com.trydent.files.ui.components.tone
+import com.trydent.files.ui.network.accent
+import com.trydent.files.ui.network.icon
 import com.trydent.files.ui.theme.Accent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
@@ -168,6 +179,9 @@ fun SettingsScreen() {
     val connections by c.network.connections.collectAsStateWithLifecycle()
     val netStatus by c.index.networkStatus.collectAsStateWithLifecycle()
     val driveAccounts by c.drive.accounts.collectAsStateWithLifecycle()
+    val upd by c.updater.state.collectAsStateWithLifecycle()
+    val dropboxAccounts by c.dropbox.accounts.collectAsStateWithLifecycle()
+    val onedriveAccounts by c.onedrive.accounts.collectAsStateWithLifecycle()
     var resetCategoriesDialog by remember { mutableStateOf(false) }
     var storageStyleSheet by remember { mutableStateOf(false) }
     var categoryViewSheet by remember { mutableStateOf(false) }
@@ -436,8 +450,8 @@ fun SettingsScreen() {
                     val on = conn.fsId in s.searchIndexNetwork
                     GroupRow(
                         "Index ${conn.name}",
-                        if (conn.type == NetType.Smb) Icons.Rounded.Lan else Icons.Rounded.Terminal,
-                        if (conn.type == NetType.Smb) Accent.Teal.tone() else Accent.Purple.tone(),
+                        conn.type.icon(),
+                        conn.type.accent().tone(),
                         subtitle = networkIndexText(on, netStatus[conn.fsId]),
                         onClick = { c.settings.setSearchIndexNetwork(conn.fsId, !on) },
                         trailing = { Switch(checked = on, onCheckedChange = { c.settings.setSearchIndexNetwork(conn.fsId, it) }) },
@@ -462,6 +476,27 @@ fun SettingsScreen() {
                         onClick = { c.settings.setSearchIndexNetwork(id, !on) },
                         trailing = { Switch(checked = on, onCheckedChange = { c.settings.setSearchIndexNetwork(id, it) }) },
                     )
+                }
+            }
+            // Dropbox and OneDrive: the whole account read in a few requests, like Drive.
+            CloudKind.entries.forEach { k ->
+                val list = if (k == CloudKind.Dropbox) dropboxAccounts else onedriveAccounts
+                list.forEach { a ->
+                    val title = if (list.size > 1) "Index ${k.label} (${a.display})" else "Index ${k.label}"
+                    entry("Search", title, "${k.key} cloud") {
+                        val id = c.accounts(k).fsId(a.id)
+                        val on = id in s.searchIndexNetwork
+                        GroupRow(
+                            title, k.icon(), k.accent().tone(),
+                            subtitle = networkIndexText(
+                                on, netStatus[id],
+                                off = "Off. Search asks ${k.label} each time, which is slower and only matches whole words",
+                                what = "${k.label}: ",
+                            ),
+                            onClick = { c.settings.setSearchIndexNetwork(id, !on) },
+                            trailing = { Switch(checked = on, onCheckedChange = { c.settings.setSearchIndexNetwork(id, it) }) },
+                        )
+                    }
                 }
             }
             entry("Search", "Update index now", "refresh rebuild reindex scan update") {
@@ -571,6 +606,58 @@ fun SettingsScreen() {
             GroupRow(
                 "Trydent Files", Icons.Rounded.Info, Accent.Blue.tone(),
                 subtitle = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            )
+        }
+        entry("About", "Check for updates", "update upgrade new version release github download install check") {
+            val offer = upd.offer
+            val phase = upd.install
+            val busy = upd.check is CheckPhase.Checking || phase.busy
+            GroupRow(
+                "Check for updates", Icons.Rounded.SystemUpdate, Accent.Green.tone(),
+                subtitle = when {
+                    upd.check is CheckPhase.Checking -> "Checking…"
+                    phase is InstallPhase.Downloading -> downloadingText(phase.done, phase.total)
+                    phase is InstallPhase.Verifying -> "Checking the download…"
+                    phase is InstallPhase.Installing -> "Installing…"
+                    phase is InstallPhase.AwaitingConfirm -> "Confirm the update in the system dialog"
+                    phase is InstallPhase.NeedsPermission -> "Allow Trydent Files to install updates, then try again"
+                    phase is InstallPhase.Failed -> phase.message
+                    upd.check is CheckPhase.Failed -> (upd.check as CheckPhase.Failed).message
+                    offer != null -> "Version ${offer.version} is available"
+                    upd.checkedAt > 0 -> "Up to date · checked " + checkedAgo(upd.checkedAt)
+                    else -> "Look for a newer version on GitHub"
+                },
+                enabled = !busy,
+                onClick = c.updater::checkNow,
+                trailing = {
+                    when {
+                        phase is InstallPhase.Downloading -> androidx.compose.material3.TextButton(onClick = c.updater::cancel) { Text("Cancel") }
+                        phase is InstallPhase.AwaitingConfirm -> Row {
+                            androidx.compose.material3.TextButton(onClick = c.updater::cancel) { Text("Cancel") }
+                            androidx.compose.material3.Button(onClick = c.updater::showPrompt) { Text("Show prompt") }
+                        }
+                        phase is InstallPhase.NeedsPermission -> androidx.compose.material3.Button(onClick = c.updater::openInstallPermission) { Text("Allow") }
+                        offer != null && !busy -> androidx.compose.material3.Button(onClick = c.updater::install) {
+                            Text(if (phase is InstallPhase.Failed) "Try again" else "Update")
+                        }
+                    }
+                },
+            )
+        }
+        entry("About", "Check automatically", "check for updates automatically update upgrade automatic auto startup new version release github Look for a new version when the app starts") {
+            GroupRow(
+                "Check automatically", Icons.Rounded.Autorenew, Accent.Green.tone(),
+                subtitle = "Look for a new version when the app starts",
+                onClick = { c.settings.setAutoUpdateCheck(!s.autoUpdateCheck) },
+                trailing = { Switch(checked = s.autoUpdateCheck, onCheckedChange = c.settings::setAutoUpdateCheck) },
+            )
+        }
+        entry("About", "Include pre-releases", "update upgrade beta preview prerelease pre-release release github Offer test versions too") {
+            GroupRow(
+                "Include pre-releases", Icons.Rounded.Science, Accent.Green.tone(),
+                subtitle = "Offer test versions too",
+                onClick = { c.settings.setUpdatePrereleases(!s.updatePrereleases) },
+                trailing = { Switch(checked = s.updatePrereleases, onCheckedChange = c.settings::setUpdatePrereleases) },
             )
         }
         entry(
@@ -920,4 +1007,11 @@ private fun SearchField(value: TextFieldValue, onValue: (TextFieldValue) -> Unit
             }
         },
     )
+}
+
+/** "just now", "5 minutes ago", "yesterday"... for the update check's last time. */
+private fun checkedAgo(at: Long): String {
+    val now = System.currentTimeMillis()
+    return if (now - at < 60_000) "just now"
+    else android.text.format.DateUtils.getRelativeTimeSpanString(at, now, android.text.format.DateUtils.MINUTE_IN_MILLIS).toString().lowercase()
 }

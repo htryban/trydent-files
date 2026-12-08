@@ -11,6 +11,13 @@ val keystoreProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
+// Optional cloud.properties (dropboxAppKey, onedriveClientId): OAuth client ids for Dropbox and OneDrive.
+val cloudProps = Properties().apply {
+    val f = rootProject.file("cloud.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun cloudId(key: String) = cloudProps.getProperty(key, "").trim().replace("\"", "")
+
 android {
     namespace = "com.trydent.files"
     compileSdk {
@@ -22,8 +29,11 @@ android {
         applicationId = "com.trydent.files"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // A test build can pose as another version: -PtfVersionCode=2 -PtfVersionName=0.1.1
+        versionCode = (project.findProperty("tfVersionCode") as String?)?.toInt() ?: 1
+        versionName = (project.findProperty("tfVersionName") as String?) ?: "0.1.0"
+        buildConfigField("String", "DROPBOX_APP_KEY", "\"${cloudId("dropboxAppKey")}\"")
+        buildConfigField("String", "ONEDRIVE_CLIENT_ID", "\"${cloudId("onedriveClientId")}\"")
     }
 
     signingConfigs {
@@ -42,6 +52,11 @@ android {
     buildTypes {
         debug {
             signingConfigs.findByName("trydent")?.let { signingConfig = it }
+            // -PtfMinify: shrink a debug build with the release R8 rules, to test them with the debug hooks on.
+            if (project.hasProperty("tfMinify")) {
+                isMinifyEnabled = true
+                proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            }
         }
         release {
             isMinifyEnabled = true
@@ -112,6 +127,9 @@ dependencies {
     implementation(libs.bouncycastle.prov)
     implementation(libs.bouncycastle.pkix)
     implementation(libs.slf4j.nop)
+    // WebDAV (OkHttp) and FTP/FTPS (commons-net).
+    implementation(libs.okhttp)
+    implementation(libs.commons.net)
     // Module zip cleanup: reading XZ-packed module.prop entries.
     implementation(libs.xz)
     debugImplementation(libs.compose.ui.tooling)

@@ -16,6 +16,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.trydent.files.BuildConfig
+import com.trydent.files.TrydentApp
 import com.trydent.files.core.search.SearchExclusions
 import com.trydent.files.core.search.SearchOrigin
 import com.trydent.files.core.storage.Category
@@ -256,7 +258,7 @@ class Navigator(private val state: NavState, val pane: Int) {
     }
 }
 
-/** Debug hook: "tab:<Tab>", "browse:<fsId>:<path>", "text:<fsId>:<path>", "category:<Category>", "modules", "lsposed", "apks", "apk:<path>", "modzips", "modzip:<path>", "storagemap", "applogs", "applogs:<pkg>", "pdf:<fsId>:<path>", "search", "settings:<section>", "settingsearch:<query>", "exclusions", "pane:<0|1>", "back". */
+/** Debug hook: "tab:<Tab>", "browse:<fsId>:<path>", "text:<fsId>:<path>", "category:<Category>", "modules", "lsposed", "apks", "apk:<path>", "modzips", "modzip:<path>", "storagemap", "applogs", "applogs:<pkg>", "pdf:<fsId>:<path>", "search", "settings:<section>", "settingsearch:<query>", "updatecheck", "updatesource:<url>", "cloudsignin:<dropbox|onedrive>", "exclusions", "pane:<0|1>", "back". */
 fun Navigator.debugCommand(cmd: String, state: NavState) {
     val (verb, arg) = cmd.substringBefore(':') to cmd.substringAfter(':', "")
     when (verb) {
@@ -285,6 +287,11 @@ fun Navigator.debugCommand(cmd: String, state: NavState) {
             push(if (arg.isEmpty()) Route.AppLogs else Route.AppLogFiles(arg))
         }
         "search" -> search()
+        // Starts a cloud sign-in as if its row on the Network screen was tapped: "cloudsignin:dropbox".
+        "cloudsignin" -> com.trydent.files.core.cloud.oauth.CloudKind.of(arg)?.let {
+            selectTab(Tab.Network)
+            com.trydent.files.core.cloud.oauth.CloudDebug.pending.value = it
+        }
         "settings" -> openSettings(arg)
         "settingsearch" -> {
             val s = state.stack(Tab.Settings, pane)
@@ -292,6 +299,8 @@ fun Navigator.debugCommand(cmd: String, state: NavState) {
             state.tab = Tab.Settings
             state.settingsQuery = arg
         }
+        "updatecheck" -> if (BuildConfig.DEBUG) TrydentApp.instance.container.updater.checkNow()
+        "updatesource" -> if (BuildConfig.DEBUG) TrydentApp.instance.container.updater.setDebugSource(arg)
         "exclusions" -> { openSettings("search"); push(Route.SearchExclusions) }
         "pane" -> arg.toIntOrNull()?.takeIf { it in 0..1 }?.let { state.activePane = it }
         "back" -> back()

@@ -129,6 +129,10 @@ data class AppSettings(
     val categoryOrder: List<String>? = null,
     /** Categories the user made, on Home or not. */
     val customCategories: List<CustomCategory> = emptyList(),
+    /** Look for a new version on GitHub when the app starts (at most every 6 hours). */
+    val autoUpdateCheck: Boolean = true,
+    /** Offer pre-releases too. */
+    val updatePrereleases: Boolean = false,
 ) {
     /** What Home's Categories section shows, in order. Empty: the user hid the section. */
     val categories: List<CategoryRef> get() = CategoryLayout.shown(categoryOrder, customCategories)
@@ -172,6 +176,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val categoryOrder = stringPreferencesKey("category_order")
         val customCategories = stringPreferencesKey("custom_categories")
         val logsCategoryOffered = booleanPreferencesKey("logs_category_offered")
+        val autoUpdateCheck = booleanPreferencesKey("auto_update_check")
+        val updatePrereleases = booleanPreferencesKey("update_prereleases")
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -230,6 +236,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         defaultApps = defaultApps(),
         categoryOrder = categoryOrder(),
         customCategories = customCategories(),
+        autoUpdateCheck = this[K.autoUpdateCheck] ?: true,
+        updatePrereleases = this[K.updatePrereleases] ?: false,
     )
 
     /**
@@ -266,6 +274,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     }
     fun setDualPane(v: Boolean) = set { it[K.dualPane] = v }
     fun setNavHaptics(v: Boolean) = set { it[K.navHaptics] = v }
+    fun setAutoUpdateCheck(v: Boolean) = set { it[K.autoUpdateCheck] = v }
+    fun setUpdatePrereleases(v: Boolean) = set { it[K.updatePrereleases] = v }
     fun setStartFolder(loc: FsLocation?) = set { if (loc == null) it.remove(K.startFolder) else it[K.startFolder] = SearchExclusions.encode(loc) }
     fun setBuiltInViewer(v: Boolean) = set { it[K.builtInViewer] = v }
     fun setTextEditor(v: Boolean) = set { it[K.textEditor] = v }

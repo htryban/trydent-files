@@ -3,8 +3,8 @@
 A Material 3 file manager for Android, in the spirit of Google Files. It adds root browsing,
 a two-pane layout for foldables and tablets, and fast file name search.
 
-Work in progress (0.1.0). Local and root storage work today. Network shares (SMB, SFTP, WebDAV,
-FTP) and cloud storage (Google Drive first) are shown in the app as planned.
+Work in progress (0.1.0). Local and root storage, network shares (SMB, SFTP, WebDAV, FTP/FTPS)
+and Google Drive work today. Dropbox and OneDrive are built but not yet tested against real accounts.
 
 ## Features
 
@@ -25,6 +25,13 @@ FTP) and cloud storage (Google Drive first) are shown in the app as planned.
     rebuilt in the background and only folders that changed are re-read.
   - **Exclusions:** keep files or folders out of search and the index, from their ⋮ menu.
     A search started inside an excluded folder still searches it.
+- **Network and cloud:** SMB, SFTP, WebDAV (Nextcloud, ownCloud, NAS) and FTP/FTPS
+  connections, found on your Wi-Fi or typed in. A self-signed certificate can be trusted after
+  checking its fingerprint; only that exact certificate is accepted afterwards. Cloud storage:
+  Google Drive, Dropbox and OneDrive, with more than one account each.
+- **In-app updates:** when a new release is published here on GitHub, a banner in the app
+  offers it. The app downloads it, checks that it's signed like the installed app, and installs
+  it. Settings › About can check by hand or turn the automatic check off.
 - **Look:** Material 3 expressive, dynamic color, pure black dark theme, and a smoother back
   gesture.
 
@@ -53,6 +60,12 @@ platform jar readable by Debian's older aapt2.
 Signing: if a `keystore.properties` file exists in the project root (`storeFile`,
 `storePassword`, `keyAlias`, `keyPassword`), both debug and release builds use that key.
 Otherwise debug builds use the standard debug key.
+
+Cloud sign-in: Dropbox and OneDrive need an app registered with each service. Put the ids in a
+`cloud.properties` file in the project root (`dropboxAppKey=…`, `onedriveClientId=…`; it's
+ignored by git). Without it, the app asks for them the first time you sign in. Register Dropbox
+with the redirect URI `http://localhost:53139/`, and OneDrive (Microsoft Entra, "Mobile and
+desktop applications") with `trydentfiles://oauth/onedrive`.
 
 ## License
 

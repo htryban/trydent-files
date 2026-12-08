@@ -21,3 +21,10 @@
 -dontwarn waffle.**
 -dontwarn org.slf4j.impl.**
 -dontwarn org.jetbrains.annotations.**
+
+# WebDAV (OkHttp ships its own rules) and FTP (commons-net picks list parsers by class name).
+-dontwarn okhttp3.internal.platform.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+-keep class org.apache.commons.net.** { *; }
+-dontwarn org.apache.commons.net.**

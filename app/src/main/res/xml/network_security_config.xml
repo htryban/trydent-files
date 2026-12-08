@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+      WebDAV servers on a home network are often plain http://, so cleartext is allowed everywhere
+      (this also covers debug builds talking to a test server on this phone). The connection sheet warns
+      when a password would go out unencrypted. Certificates still come from the system store.
+    -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -123,7 +123,11 @@ import com.trydent.files.ui.components.GroupRow
 import com.trydent.files.ui.components.IconTile
 import com.trydent.files.ui.components.Pill
 import com.trydent.files.ui.components.SectionHeader
+import com.trydent.files.ui.network.accent
+import com.trydent.files.ui.network.icon
 import com.trydent.files.ui.network.rememberDriveSignIn
+import com.trydent.files.ui.network.accent
+import com.trydent.files.ui.network.icon
 import com.trydent.files.ui.components.tone
 import com.trydent.files.ui.theme.Accent
 import com.trydent.files.ui.theme.Tone
@@ -205,6 +209,8 @@ fun HomeScreen() {
     val driveAccounts by c.drive.accounts.collectAsStateWithLifecycle()
     val netConnections by c.network.connections.collectAsStateWithLifecycle()
     val signInToDrive = rememberDriveSignIn { nav.browse(c.drive.home(it.email)) }
+    val dropboxAccounts by c.dropbox.accounts.collectAsStateWithLifecycle()
+    val onedriveAccounts by c.onedrive.accounts.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val listState = rememberLazyListState()
@@ -300,6 +306,7 @@ fun HomeScreen() {
                 item(key = "top") {
                     Column {
                         SearchPill(onClick = { nav.search(SearchOrigin()) })
+                        com.trydent.files.ui.update.UpdateBanner()
                         if (!state.hasAccess) AccessCard(onAllow = requestAccess)
                         val primary = state.volumes.firstOrNull { it.primary }
                         // Loading: the same card, empty, with a spinner, so nothing below moves when it fills in.
@@ -400,16 +407,23 @@ fun HomeScreen() {
                             GroupRow("Google Drive", Icons.Rounded.Cloud, Accent.Blue.tone(), subtitle = a.email,
                                 onClick = { nav.browse(c.drive.home(a.email)) }, trailing = { Chevron() })
                         }
+                        listOf(
+                            com.trydent.files.core.cloud.oauth.CloudKind.Dropbox to dropboxAccounts,
+                            com.trydent.files.core.cloud.oauth.CloudKind.OneDrive to onedriveAccounts,
+                        ).forEach { (k, list) ->
+                            list.forEach { a ->
+                                GroupRow(k.label, k.icon(), k.accent().tone(), subtitle = a.display,
+                                    onClick = { nav.browse(c.accounts(k).home(a.id)) }, trailing = { Chevron() })
+                            }
+                        }
                         if (driveAccounts.isEmpty()) {
                             GroupRow("Google Drive", Icons.Rounded.Cloud, Accent.Blue.tone(), subtitle = "Sign in with your Google account",
                                 onClick = { signInToDrive(null) }, trailing = { Pill("Sign in", Accent.Blue.tone()) })
                         }
                         netConnections.forEach { n ->
-                            val smb = n.type == com.trydent.files.core.net.NetType.Smb
                             GroupRow(
-                                n.name, if (smb) Icons.Rounded.Lan else Icons.Rounded.Terminal,
-                                if (smb) Accent.Teal.tone() else Accent.Purple.tone(),
-                                subtitle = "${n.type.label} · ${n.host}" + (n.share?.let { " · $it" } ?: ""),
+                                n.name, n.type.icon(), n.type.accent().tone(),
+                                subtitle = "${n.typeLabel} · ${n.host}" + (n.share?.let { " · $it" } ?: ""),
                                 onClick = { nav.browse(c.network.home(n)) }, trailing = { Chevron() },
                             )
                         }
@@ -419,11 +433,9 @@ fun HomeScreen() {
                             GroupRow("SFTP", Icons.Rounded.Terminal, Accent.Purple.tone(), subtitle = "Files over SSH",
                                 onClick = soon, trailing = { Chevron() })
                         } else {
-                            GroupRow("Add a connection", Icons.Rounded.Lan, Accent.Teal.tone(), subtitle = "SMB or SFTP, found on your Wi-Fi or typed in",
+                            GroupRow("Add a connection", Icons.Rounded.Lan, Accent.Teal.tone(), subtitle = "SMB, SFTP, WebDAV or FTP, found on your Wi-Fi or typed in",
                                 onClick = soon)
                         }
-                        GroupRow("WebDAV & FTP", Icons.Rounded.Public, Accent.Orange.tone(), subtitle = "Nextcloud, servers",
-                            onClick = soon, trailing = { Pill("Soon", Accent.Orange.tone()) })
                     }
                 }
 

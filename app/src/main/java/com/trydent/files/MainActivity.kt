@@ -91,6 +91,11 @@ class MainActivity : ComponentActivity() {
             setShowWhenLocked(on)
             setTurnScreenOn(on)
         }
+        // "--ez debug_keep_screen_on true": the lock screen otherwise turns the display off after ~10 s.
+        if (intent.hasExtra("debug_keep_screen_on")) {
+            if (intent.getBooleanExtra("debug_keep_screen_on", false)) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         intent.getStringExtra("debug_route")?.let { DebugBridge.send(it) }
         // Try wide layouts on a folded phone: "landscape" / "unset".
         intent.getStringExtra("debug_orientation")?.let {

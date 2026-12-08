@@ -54,16 +54,50 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.trydent.files.LocalAppContainer
 import com.trydent.files.ui.components.Tip
+import com.trydent.files.core.net.CertProblem
+import com.trydent.files.core.net.FtpTls
 import com.trydent.files.core.net.HostKeyProblem
 import com.trydent.files.core.net.NetConnection
 import com.trydent.files.core.net.NetSecrets
 import com.trydent.files.core.net.NetType
 import com.trydent.files.core.net.SftpAuth
+import com.trydent.files.core.net.webdav.DavUrl
 import com.trydent.files.ui.components.AppBottomSheet
+import com.trydent.files.ui.theme.Accent
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.coroutines.launch
 
 /** What a discovered server fills in on the add screen. */
-data class ConnectionPrefill(val type: NetType, val host: String, val name: String, val port: Int)
+data class ConnectionPrefill(
+    val type: NetType,
+    val host: String,
+    val name: String,
+    val port: Int,
+    /** WebDAV: the server announced https. */
+    val https: Boolean = false,
+    /** WebDAV: the DAV root path it announced. */
+    val path: String = "",
+)
+
+/** The icon a connection of this type shows in lists. */
+fun NetType.icon(): ImageVector = when (this) {
+    NetType.Smb -> Icons.Rounded.Lan
+    NetType.Sftp -> Icons.Rounded.Terminal
+    NetType.WebDav -> Icons.Rounded.Public
+    NetType.Ftp -> Icons.Rounded.Dns
+}
+
+/** The accent a connection of this type shows in lists. */
+fun NetType.accent(): Accent = when (this) {
+    NetType.Smb -> Accent.Teal
+    NetType.Sftp -> Accent.Purple
+    NetType.WebDav -> Accent.Orange
+    NetType.Ftp -> Accent.Amber
+}
 
 private sealed interface TestState {
     data object Running : TestState
@@ -73,7 +107,8 @@ private sealed interface TestState {
 
 /**
  * Add or edit a connection. [initial] is the connection being edited; [prefill] seeds a new one.
- * "Test" connects for real (SFTP asks to trust the server's key); "Save" stores it and calls [onSaved].
+ * "Test" connects for real (SFTP asks to trust the server's key, HTTPS and FTPS the certificate if the
+ * system doesn't); "Save" stores it and calls [onSaved].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,16 +140,32 @@ fun ConnectionSheet(
     var keyText by remember { mutableStateOf<String?>(null) }
     var passphrase by remember { mutableStateOf("") }
     var startPath by remember { mutableStateOf(initial?.startPath.orEmpty()) }
+    var url by remember {
+        mutableStateOf(
+            when {
+                initial?.type == NetType.WebDav -> DavUrl.format(initial.https, initial.host, initial.port, initial.basePath)
+                prefill?.type == NetType.WebDav -> DavUrl.format(prefill.https, prefill.host, prefill.port, prefill.path)
+                else -> ""
+            },
+        )
+    }
+    var tls by remember { mutableStateOf(initial?.tls ?: FtpTls.None) }
+    var pinned by remember { mutableStateOf(initial?.pinnedCert) }
 
     var test by remember { mutableStateOf<TestState?>(null) }
     var trust by remember { mutableStateOf<Pair<HostKeyProblem, Boolean>?>(null) }
+    var certTrust by remember { mutableStateOf<Pair<CertProblem, Boolean>?>(null) }
     var shares by remember { mutableStateOf<List<String>?>(null) }
     var checked by remember { mutableStateOf(false) }
 
-    val portNumber = port.trim().toIntOrNull()
-    val hostError = checked && (host.isBlank() || host.any { it.isWhitespace() })
-    val portError = checked && (portNumber == null || portNumber !in 1..65535)
+    val dav = if (type == NetType.WebDav) DavUrl.parse(url) else null
+    val portNumber = if (type == NetType.WebDav) dav?.port else port.trim().toIntOrNull()
+    val hostError = checked && if (type == NetType.WebDav) dav == null else (host.isBlank() || host.any { it.isWhitespace() })
+    val portError = checked && type != NetType.WebDav && (portNumber == null || portNumber !in 1..65535)
     val userError = checked && type == NetType.Sftp && user.isBlank()
+    val plainText = (type == NetType.WebDav && dav?.https == false) || (type == NetType.Ftp && tls == FtpTls.None)
+    /** Encrypted with a certificate to vet. */
+    val usesCert = (type == NetType.WebDav && dav?.https == true) || (type == NetType.Ftp && tls != FtpTls.None)
     val keyError = checked && type == NetType.Sftp && auth == SftpAuth.Key && keyText == null && !(hadSecrets && keyName != null)
 
     val pickKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -142,9 +193,13 @@ fun ConnectionSheet(
     fun draft() = NetConnection(
         id = id,
         type = type,
-        name = name.trim().ifBlank { host.trim() },
-        host = host.trim(),
+        name = name.trim().ifBlank { dav?.host ?: host.trim() },
+        host = dav?.host ?: host.trim(),
         port = portNumber ?: type.defaultPort,
+        https = dav?.https ?: false,
+        basePath = dav?.basePath.orEmpty(),
+        tls = if (type == NetType.Ftp) tls else FtpTls.None,
+        pinnedCert = if (usesCert) pinned else null,
         share = if (type == NetType.Smb) share.trim().trim('/').ifEmpty { null } else null,
         startPath = startPath.trim(),
         username = if (type == NetType.Smb && guest) "" else user.trim(),
@@ -162,8 +217,8 @@ fun ConnectionSheet(
 
     fun valid(): Boolean {
         checked = true
-        val hostOk = host.isNotBlank() && host.none { it.isWhitespace() }
-        val portOk = portNumber != null && portNumber in 1..65535
+        val hostOk = if (type == NetType.WebDav) dav != null else host.isNotBlank() && host.none { it.isWhitespace() }
+        val portOk = type == NetType.WebDav || (portNumber != null && portNumber in 1..65535)
         val userOk = type != NetType.Sftp || user.isNotBlank()
         val keyOk = !(type == NetType.Sftp && auth == SftpAuth.Key && keyText == null && !(hadSecrets && keyName != null))
         return hostOk && portOk && userOk && keyOk
@@ -185,12 +240,15 @@ fun ConnectionSheet(
         scope.launch {
             try {
                 val r = c.network.test(draft(), entered())
-                if (type == NetType.Sftp && startPath.isBlank() && r.homeDir != null && r.homeDir != "/") startPath = r.homeDir
+                if ((type == NetType.Sftp || type == NetType.Ftp) && startPath.isBlank() && r.homeDir != null && r.homeDir != "/") startPath = r.homeDir
                 test = TestState.Ok(r.summary)
                 if (thenSave) doSave()
             } catch (e: HostKeyProblem) {
                 test = null
                 trust = e to thenSave
+            } catch (e: CertProblem) {
+                test = null
+                certTrust = e to thenSave
             } catch (e: Exception) {
                 test = TestState.Failed(e.message ?: "Couldn't connect")
             }
@@ -200,6 +258,8 @@ fun ConnectionSheet(
     fun save() {
         if (!valid()) return
         if (type == NetType.Sftp && !c.network.hostKeys.isKnown(host.trim(), portNumber ?: 22)) runTest(true)
+        // A certificate nobody vetted yet: connect once so the trust dialog can show it.
+        else if (usesCert && pinned == null && initial == null) runTest(true)
         else scope.launch { doSave() }
     }
 
@@ -231,23 +291,61 @@ fun ConnectionSheet(
                         selected = type == t,
                         onClick = {
                             type = t
-                            if (!portEdited) port = t.defaultPort.toString()
+                            if (!portEdited) port = (if (t == NetType.Ftp) tls.port else t.defaultPort).toString()
                             test = null
                         },
                         shape = SegmentedButtonDefaults.itemShape(i, NetType.entries.size),
-                    ) { Text(if (t == NetType.Smb) "SMB (Windows, NAS)" else "SFTP (SSH)") }
+                    ) { Text(t.label, maxLines = 1) }
                 }
             }
 
             Field(name, { name = it }, "Name", placeholder = "Optional, e.g. Home NAS")
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (type == NetType.WebDav) {
                 Field(
-                    host, { host = it; test = null }, "Host or IP address", Modifier.weight(1f),
+                    url, { url = it; pinned = null; test = null }, "Server address",
+                    placeholder = "https://cloud.example.com/remote.php/dav/files/me",
+                    error = hostError, keyboard = KeyboardType.Uri,
+                )
+                Text(
+                    "Nextcloud / ownCloud: …/remote.php/dav/files/<user>. Others: the WebDAV address, e.g. nas.local:5006/dav. " +
+                        "Without http:// it connects with https://.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Field(
+                    host, { host = it; pinned = null; test = null }, "Host or IP address", Modifier.weight(1f),
                     error = hostError, keyboard = KeyboardType.Uri,
                 )
                 Field(
                     port, { port = it.filter(Char::isDigit).take(5); portEdited = true }, "Port", Modifier.width(96.dp),
                     error = portError, keyboard = KeyboardType.Number,
+                )
+            }
+
+            if (type == NetType.Ftp) {
+                Text("Encryption", style = MaterialTheme.typography.labelLarge)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    FtpTls.entries.forEachIndexed { i, m ->
+                        SegmentedButton(
+                            selected = tls == m,
+                            onClick = {
+                                tls = m
+                                pinned = null
+                                if (!portEdited) port = m.port.toString()
+                                test = null
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(i, FtpTls.entries.size),
+                        ) { Text(m.label, maxLines = 1) }
+                    }
+                }
+            }
+
+            if (plainText) {
+                Text(
+                    "Not encrypted: your password is sent in plain text",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
                 )
             }
 
@@ -284,8 +382,11 @@ fun ConnectionSheet(
 
             val needsLogin = !(type == NetType.Smb && guest)
             if (needsLogin) {
-                Field(user, { user = it }, "User name", error = userError)
-                if (type == NetType.Smb || auth == SftpAuth.Password) {
+                Field(
+                    user, { user = it }, "User name",
+                    placeholder = if (type == NetType.Ftp) "Leave empty for anonymous" else null, error = userError,
+                )
+                if (type != NetType.Sftp || auth == SftpAuth.Password) {
                     Field(
                         password, { password = it }, "Password",
                         placeholder = if (hadSecrets) "Unchanged" else null,
@@ -374,6 +475,36 @@ fun ConnectionSheet(
                 }) { Text(if (p.changed) "Trust new key" else "Trust") }
             },
             dismissButton = { TextButton(onClick = { trust = null }) { Text("Cancel") } },
+        )
+    }
+
+    certTrust?.let { (p, thenSave) ->
+        AlertDialog(
+            onDismissRequest = { certTrust = null },
+            title = { Text(if (p.changed) "This server's certificate changed" else "Trust this certificate?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (p.changed) "The certificate ${p.host} presents is not the one you trusted before. That can mean the certificate was renewed or the server reinstalled, or that someone is intercepting the connection. Compare it with the server's before you trust it."
+                        else "${p.host} uses a certificate your phone doesn't recognize, which is normal for a NAS with its own certificate. Compare the fingerprint with the one the server shows, then trust it. Only this exact certificate will be accepted.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text("Subject", style = MaterialTheme.typography.labelMedium)
+                    Text(p.subject, style = MaterialTheme.typography.bodyMedium)
+                    Text("Expires", style = MaterialTheme.typography.labelMedium)
+                    Text(java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(p.expires)), style = MaterialTheme.typography.bodyMedium)
+                    Text("SHA-256 fingerprint", style = MaterialTheme.typography.labelMedium)
+                    Text(p.fingerprint, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pinned = p.fingerprint
+                    certTrust = null
+                    runTest(thenSave)
+                }) { Text(if (p.changed) "Trust new certificate" else "Trust this certificate") }
+            },
+            dismissButton = { TextButton(onClick = { certTrust = null }) { Text("Cancel") } },
         )
     }
 

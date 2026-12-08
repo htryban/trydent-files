@@ -1,9 +1,11 @@
 package com.trydent.files.core.net
 
 import android.content.Context
+import com.trydent.files.core.net.ftp.FtpFileSystem
 import com.trydent.files.core.net.sftp.KnownHosts
 import com.trydent.files.core.net.sftp.SftpFileSystem
 import com.trydent.files.core.net.smb.SmbFileSystem
+import com.trydent.files.core.net.webdav.WebDavFileSystem
 import com.trydent.files.core.vfs.FileSystems
 import com.trydent.files.core.vfs.FsLocation
 import kotlinx.coroutines.CoroutineScope
@@ -125,6 +127,8 @@ class NetworkConnections(context: Context, private val fss: FileSystems, private
     private fun makeWith(c: NetConnection, s: () -> NetSecrets?): NetFileSystem = when (c.type) {
         NetType.Smb -> SmbFileSystem(c, s)
         NetType.Sftp -> SftpFileSystem(c, s, hostKeys)
+        NetType.WebDav -> WebDavFileSystem(c, s)
+        NetType.Ftp -> FtpFileSystem(c, s)
     }
 
     private fun read(): List<NetConnection> = runCatching {

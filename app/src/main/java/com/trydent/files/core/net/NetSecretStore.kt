@@ -19,8 +19,8 @@ import javax.crypto.spec.GCMParameterSpec
  * Passwords, private keys and passphrases, one encrypted blob per connection in
  * filesDir/network-secrets.json. The AES/GCM key lives in the Android Keystore and never leaves it.
  */
-class NetSecretStore(context: Context) {
-    private val file = File(context.filesDir, "network-secrets.json")
+class NetSecretStore(context: Context, fileName: String = "network-secrets.json") {
+    private val file = File(context.filesDir, fileName)
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = MapSerializer(String.serializer(), String.serializer())
     private val lock = Any()

@@ -41,6 +41,10 @@ data class DiscoveredServer(
     val services: Map<NetType, Int>,
     /** Model or kind, when the server says (mDNS device-info). */
     val hint: String? = null,
+    /** The WebDAV service found is HTTPS (_webdavs._tcp). */
+    val davHttps: Boolean = false,
+    /** The WebDAV root path the server announced (mDNS "path"), if any. */
+    val davPath: String = "",
 ) {
     val hasName get() = name != ip
 }
@@ -51,13 +55,15 @@ private class Facts(val ip: String) {
     var netbios: String? = null
     var dns: String? = null
     var hint: String? = null
+    var davHttps = false
+    var davPath = ""
     val services = HashMap<NetType, Int>()
 
-    fun toServer() = DiscoveredServer(ip, mdns ?: netbios ?: dns ?: ip, services.toMap(), hint)
+    fun toServer() = DiscoveredServer(ip, mdns ?: netbios ?: dns ?: ip, services.toMap(), hint, davHttps, davPath)
 }
 
 /**
- * Finds SMB and SSH servers on the Wi-Fi or Ethernet network: mDNS (NsdManager), NetBIOS name
+ * Finds SMB, SSH, WebDAV and FTP servers on the Wi-Fi or Ethernet network: mDNS (NsdManager), NetBIOS name
  * queries, and a TCP sweep of the local subnet. Runs between [start] and [stop]; results are merged per IP.
  */
 class Discovery(context: Context) {
@@ -359,10 +365,23 @@ class Discovery(context: Context) {
                 hint = i.attributes?.get("model")?.let { String(it) }?.takeIf { it.isNotBlank() }
             }
             else -> {
-                val type = if (kind == "smb") NetType.Smb else NetType.Sftp
+                val type = when (kind) {
+                    "smb" -> NetType.Smb
+                    "webdav", "webdavs" -> NetType.WebDav
+                    "ftp" -> NetType.Ftp
+                    else -> NetType.Sftp
+                }
+                val path = i.attributes?.get("path")?.let { String(it) }.orEmpty()
                 update(ip) {
                     if (kind == "smb" || mdns == null) mdns = name?.substringBefore('(')?.trim()
-                    services[type] = i.port.takeIf { it > 0 } ?: type.defaultPort
+                    // An HTTPS WebDAV announcement wins over a plain one on the same machine.
+                    if (type == NetType.WebDav && (kind == "webdavs" || NetType.WebDav !in services)) {
+                        davHttps = kind == "webdavs"
+                        davPath = path
+                        services[type] = i.port.takeIf { it > 0 } ?: if (kind == "webdavs") 443 else 80
+                    } else if (type != NetType.WebDav) {
+                        services[type] = i.port.takeIf { it > 0 } ?: type.defaultPort
+                    }
                 }
             }
         }
@@ -372,7 +391,8 @@ class Discovery(context: Context) {
         const val SCAN_MS = 4500L
         const val CONNECT_MS = 300
         const val PARALLEL = 64
-        val SWEEP = listOf(NetType.Smb to 445, NetType.Sftp to 22)
-        val MDNS = listOf("_smb._tcp" to "smb", "_sftp-ssh._tcp" to "sftp", "_ssh._tcp" to "sftp", "_device-info._tcp" to "hint")
+        val SWEEP = listOf(NetType.Smb to 445, NetType.Sftp to 22, NetType.Ftp to 21)
+        val MDNS = listOf("_smb._tcp" to "smb", "_sftp-ssh._tcp" to "sftp", "_ssh._tcp" to "sftp",
+        "_webdav._tcp" to "webdav", "_webdavs._tcp" to "webdavs", "_ftp._tcp" to "ftp", "_device-info._tcp" to "hint")
     }
 }

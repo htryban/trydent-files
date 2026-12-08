@@ -103,7 +103,7 @@ class PathSearch(
 
     private fun resolve(text: String): Resolved? {
         val lower = text.lowercase()
-        if (lower.startsWith("smb://") || lower.startsWith("sftp://")) return resolveNetwork(text)
+        if (NET_SCHEMES.any { lower.startsWith(it) }) return resolveNetwork(text)
         val prefix = text.substring(0, text.lastIndexOf('/') + 1)
         var p = text
         if (p == "~" || p.startsWith("~/")) p = primaryPath + p.removePrefix("~")
@@ -121,7 +121,8 @@ class PathSearch(
 
     private fun resolveNetwork(text: String): Resolved {
         val prefix = text.substring(0, text.lastIndexOf('/') + 1)
-        val smb = text.startsWith("smb://", ignoreCase = true)
+        val scheme = text.substringBefore("://").lowercase()
+        val smb = scheme == "smb"
         val rest = text.substring(text.indexOf("://") + 3)
         val authority = rest.substringBefore('/')
         val after = rest.substringAfter('/', "").replace(Regex("/{2,}"), "/").trim('/')
@@ -129,10 +130,20 @@ class PathSearch(
         val hostPort = authority.substringAfter('@')
         val host = hostPort.substringBefore(':')
         val port = hostPort.substringAfter(':', "").toIntOrNull()
-        val type = if (smb) NetType.Smb else NetType.Sftp
+        val type = when (scheme) {
+            "smb" -> NetType.Smb
+            "ftp", "ftps" -> NetType.Ftp
+            "dav", "davs", "http", "https" -> NetType.WebDav
+            else -> NetType.Sftp
+        }
+        val secure = scheme == "davs" || scheme == "https"
         val candidates = connections().filter {
             it.type == type && it.host.equals(host, ignoreCase = true) &&
-                (port == null || it.port == port) && (user == null || it.username.equals(user, ignoreCase = true))
+                // WebDAV without a port means the scheme's own (80 or 443).
+                (port ?: if (type == NetType.WebDav) (if (secure) 443 else 80) else null).let { p -> p == null || it.port == p } &&
+                (type != NetType.WebDav || it.https == secure) &&
+                (type != NetType.Ftp || (scheme == "ftps") == (it.tls != com.trydent.files.core.net.FtpTls.None)) &&
+                (user == null || it.username.equals(user, ignoreCase = true))
         }
         if (candidates.isEmpty()) return Resolved(emptyList(), "/", prefix, "No saved connection for $host")
         val first = after.substringBefore('/')
@@ -143,13 +154,17 @@ class PathSearch(
         val inside = if (smb && !conn.share.isNullOrBlank() && conn.share.equals(first, ignoreCase = true)) {
             after.substringAfter('/', "")
         } else after
-        val path = "/" + inside.trim('/')
+        // A WebDAV address includes the server's DAV root, which paths here are relative to.
+        val root = conn.basePath.trim('/')
+        val rel = if (type == NetType.WebDav && root.isNotEmpty() && (inside == root || inside.startsWith("$root/"))) inside.removePrefix(root) else inside
+        val path = "/" + rel.trim('/')
         val fs = fss.find(conn.fsId) ?: return Resolved(emptyList(), "/", prefix, "This connection isn't available")
         return Resolved(listOf(fs), path, prefix)
     }
 
     companion object {
         const val MAX_SUGGESTIONS = 50
+        private val NET_SCHEMES = listOf("smb://", "sftp://", "ftp://", "ftps://", "dav://", "davs://", "http://", "https://")
         private val ALIASES = listOf("/sdcard", "/mnt/sdcard", "/storage/self/primary")
 
         /** Surrounding whitespace and quotes (pasted from a shell or a document) removed. */
@@ -164,7 +179,7 @@ class PathSearch(
             val s = clean(raw)
             if (s.startsWith("/") || s.startsWith("~/")) return true
             val l = s.lowercase()
-            return l.startsWith("smb://") || l.startsWith("sftp://")
+            return NET_SCHEMES.any { l.startsWith(it) }
         }
     }
 }

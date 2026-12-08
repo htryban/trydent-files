@@ -1,5 +1,8 @@
 package com.trydent.files.ui.browser
 
+import com.trydent.files.core.cloud.oauth.CloudKind
+import com.trydent.files.core.cloud.oauth.CloudSignInNeeded
+import com.trydent.files.ui.network.rememberCloudSignIn
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -231,6 +234,9 @@ class BrowserViewModel(private val c: AppContainer, val location: FsLocation) : 
             } catch (e: NetProblem) {
                 error.value = e.message
                 signIn.value = "net:${e.connId}"
+            } catch (e: CloudSignInNeeded) {
+                error.value = e.message
+                signIn.value = "cloud:${e.kind.key}"
             } catch (e: DriveSignInNeeded) {
                 error.value = e.message
                 signIn.value = e.email
@@ -275,6 +281,7 @@ fun FsLocation.displayName(primaryPath: String): String = when {
     path == "/" -> when {
         fsId == RootFileSystem.ID -> "Root"
         DriveFileSystem.isDrive(fsId) -> "Google Drive"
+        CloudKind.entries.any { fsId.startsWith(it.key + "-") } -> CloudKind.entries.first { fsId.startsWith(it.key + "-") }.label
         else -> "/"
     }
     else -> name
@@ -312,6 +319,7 @@ fun BrowserScreen(location: FsLocation) {
     }
     val actions = rememberFileActionsState()
     val signInToDrive = rememberDriveSignIn { vm.load() }
+    val signInToCloud = rememberCloudSignIn { _, _ -> vm.load() }
     var editingConnection by remember { mutableStateOf<String?>(null) }
     var newDialog by remember { mutableStateOf<Boolean?>(null) } // true = folder, false = file
     var newForClip by remember { mutableStateOf(false) } // the folder is for what's on the clipboard: open it
@@ -554,7 +562,9 @@ fun BrowserScreen(location: FsLocation) {
                     onRoot = { nav.browse(FsLocation(RootFileSystem.ID, location.path)) },
                     onGrant = { c.rootAccess.grant() },
                     onRetry = { vm.load() },
-                    signIn = state.signIn?.takeIf { !it.startsWith("net:") }?.let { email -> { signInToDrive(email) } },
+                    signIn = state.signIn?.takeIf { !it.startsWith("net:") }?.let { who ->
+                        if (who.startsWith("cloud:")) { { CloudKind.of(who.removePrefix("cloud:"))?.let(signInToCloud.start) } } else { { signInToDrive(who) } }
+                    },
                     editConnection = state.signIn?.takeIf { it.startsWith("net:") }?.let { id -> { editingConnection = id.removePrefix("net:") } },
                 )
                 else -> PaneDropZone(

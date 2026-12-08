@@ -47,6 +47,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.trydent.files.core.cloud.drive.DriveAccount
+import com.trydent.files.core.cloud.oauth.CloudAccount
+import com.trydent.files.core.cloud.oauth.CloudKind
 import com.trydent.files.core.cloud.drive.DriveFileSystem
 import com.trydent.files.core.util.Format
 import kotlinx.coroutines.launch
@@ -89,6 +91,14 @@ fun NetworkScreen() {
     val storage by c.drive.storage.collectAsStateWithLifecycle()
     val signIn = rememberDriveSignIn { nav.browse(c.drive.home(it.email)) }
     var signOut by remember { mutableStateOf<DriveAccount?>(null) }
+    val cloudSignIn = rememberCloudSignIn { kind, a -> nav.browse(c.accounts(kind).home(a.id)) }
+    val cloudKinds = remember { CloudKind.entries }
+    val cloudAccounts = cloudKinds.associateWith { k -> c.accounts(k).accounts.collectAsStateWithLifecycle().value }
+    val cloudStorage = cloudKinds.associateWith { k -> c.accounts(k).storage.collectAsStateWithLifecycle().value }
+    var cloudSignOut by remember { mutableStateOf<Pair<CloudKind, CloudAccount>?>(null) }
+    // Debug hook "cloudsignin:<provider>": starts that sign-in as if its row was tapped.
+    val pendingSignIn by com.trydent.files.core.cloud.oauth.CloudDebug.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingSignIn) { pendingSignIn?.let { com.trydent.files.core.cloud.oauth.CloudDebug.pending.value = null; cloudSignIn.start(it) } }
     val scope = rememberCoroutineScope()
     val saved by c.network.connections.collectAsStateWithLifecycle()
     val servers by c.network.discovery.servers.collectAsStateWithLifecycle()
@@ -104,6 +114,8 @@ fun NetworkScreen() {
         onPauseOrDispose { c.network.discovery.stop() }
     }
     LaunchedEffect(accounts) { accounts.forEach { launch { c.drive.refreshStorage(it.email) } } }
+    LaunchedEffect(cloudAccounts) { cloudAccounts.forEach { (k, list) -> list.forEach { launch { c.accounts(k).refreshStorage(it.id) } } } }
+    val anyCloud = cloudAccounts.values.any { it.isNotEmpty() }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -125,7 +137,7 @@ fun NetworkScreen() {
             modifier = Modifier.fillMaxSize().widthIn(max = 960.dp),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding(), bottom = 96.dp),
         ) {
-            if (accounts.isEmpty() && saved.isEmpty()) item {
+            if (accounts.isEmpty() && saved.isEmpty() && !anyCloud) item {
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     shape = MaterialTheme.shapes.extraLarge,
@@ -145,7 +157,7 @@ fun NetworkScreen() {
                 }
             }
             // What's connected, cloud and network together; everything below only adds.
-            if (accounts.isNotEmpty() || saved.isNotEmpty()) {
+            if (accounts.isNotEmpty() || saved.isNotEmpty() || anyCloud) {
                 item { SectionHeader("Saved") }
                 item {
                     GroupCard {
@@ -160,13 +172,31 @@ fun NetworkScreen() {
                                 trailing = { AccountMenu(onSignOut = { signOut = a }) },
                             )
                         }
+                        cloudKinds.forEach { k ->
+                            cloudAccounts[k].orEmpty().forEach { a ->
+                                val used = cloudStorage[k]?.get(a.id)?.let { st ->
+                                    st.limit?.let { "${Format.size(st.used)} of ${Format.size(it)} used" } ?: "${Format.size(st.used)} used"
+                                }
+                                GroupRow(
+                                    k.label, k.icon(), k.accent().tone(),
+                                    subtitle = listOfNotNull(a.display.takeIf { a.email != null } ?: a.name, used).joinToString(" · "),
+                                    onClick = { nav.browse(c.accounts(k).home(a.id)) },
+                                    trailing = {
+                                        AccountMenu(onSignOut = { cloudSignOut = k to a }, onKey = if (c.cloudKeys.isInApp(k)) ({ cloudSignIn.editKey(k) }) else null, keyLabel = k.keyName)
+                                    },
+                                )
+                            }
+                        }
                         saved.forEach { conn ->
                             GroupRow(
                                 conn.name,
-                                if (conn.type == NetType.Smb) Icons.Rounded.Lan else Icons.Rounded.Terminal,
-                                if (conn.type == NetType.Smb) Accent.Teal.tone() else Accent.Purple.tone(),
-                                subtitle = listOfNotNull(conn.type.label, conn.host + if (conn.port != conn.type.defaultPort) ":${conn.port}" else "", conn.share)
-                                    .joinToString(" · "),
+                                conn.type.icon(),
+                                conn.type.accent().tone(),
+                                subtitle = listOfNotNull(
+                                    conn.typeLabel,
+                                    conn.host + if (conn.port != conn.defaultPort()) ":${conn.port}" else "",
+                                    conn.share,
+                                ).joinToString(" · "),
                                 onClick = { nav.browse(c.network.home(conn)) },
                                 trailing = { ConnectionMenu(onEdit = { editor = Editor(conn, null) }, onRemove = { removing = conn }) },
                             )
@@ -184,10 +214,15 @@ fun NetworkScreen() {
                         GroupRow("Add a Google account", Icons.Rounded.PersonAdd, Accent.Blue.tone(), subtitle = "Connect another Drive",
                             onClick = { signIn(null) })
                     }
-                    GroupRow("Dropbox", Icons.Rounded.CloudQueue, Accent.Slate.tone(), subtitle = "Planned",
-                        onClick = { notYet("Dropbox") }, trailing = { Pill("Later", Accent.Slate.tone()) })
-                    GroupRow("OneDrive", Icons.Rounded.CloudQueue, Accent.Slate.tone(), subtitle = "Planned",
-                        onClick = { notYet("OneDrive") }, trailing = { Pill("Later", Accent.Slate.tone()) })
+                    cloudKinds.forEach { k ->
+                        if (cloudAccounts[k].orEmpty().isEmpty()) {
+                            GroupRow(k.label, k.icon(), k.accent().tone(), subtitle = "Sign in with your ${k.label} account",
+                                onClick = { cloudSignIn.start(k) }, trailing = { Pill("Sign in", k.accent().tone()) })
+                        } else {
+                            GroupRow("Add a ${k.label} account", Icons.Rounded.PersonAdd, k.accent().tone(), subtitle = "Connect another ${k.label}",
+                                onClick = { cloudSignIn.start(k) })
+                        }
+                    }
                 }
             }
             item {
@@ -219,12 +254,15 @@ fun NetworkScreen() {
                                 subtitle = listOfNotNull(sv.ip, sv.hint).joinToString(" · "),
                                 onClick = {
                                     val (type, port) = sv.services.entries.first().toPair()
-                                    editor = Editor(null, ConnectionPrefill(type, sv.ip, sv.name.takeIf { sv.hasName } ?: sv.ip, port))
+                                    editor = Editor(
+                                        null,
+                                        ConnectionPrefill(type, sv.ip, sv.name.takeIf { sv.hasName } ?: sv.ip, port, sv.davHttps, sv.davPath),
+                                    )
                                 },
                                 trailing = {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         sv.services.keys.forEach {
-                                            Pill(it.label, if (it == NetType.Smb) Accent.Teal.tone() else Accent.Purple.tone())
+                                            Pill(it.label, it.accent().tone())
                                         }
                                     }
                                 },
@@ -236,12 +274,8 @@ fun NetworkScreen() {
             item { SectionHeader("Add") }
             item {
                 GroupCard {
-                    GroupRow("Add a connection", Icons.Rounded.Add, Accent.Teal.tone(), subtitle = "SMB (Synology, TrueNAS, Unraid, Windows, Samba) or SFTP (any SSH server)",
+                    GroupRow("Add a connection", Icons.Rounded.Add, Accent.Teal.tone(), subtitle = "SMB, SFTP, WebDAV (Nextcloud, ownCloud) or FTP",
                         onClick = { editor = Editor(null, null) })
-                    GroupRow("WebDAV", Icons.Rounded.Public, Accent.Orange.tone(), subtitle = "Nextcloud, ownCloud, NAS WebDAV",
-                        onClick = { notYet("WebDAV") }, trailing = { Pill("Soon", Accent.Orange.tone()) })
-                    GroupRow("FTP / FTPS", Icons.Rounded.Dns, Accent.Amber.tone(), subtitle = "Classic file servers",
-                        onClick = { notYet("FTP") }, trailing = { Pill("Soon", Accent.Amber.tone()) })
                 }
             }
         }
@@ -269,6 +303,22 @@ fun NetworkScreen() {
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
         )
     }
+    cloudSignOut?.let { (k, a) ->
+        AlertDialog(
+            onDismissRequest = { cloudSignOut = null },
+            icon = { Icon(Icons.AutoMirrored.Rounded.Logout, null) },
+            title = { Text("Sign out of ${k.label}?") },
+            text = { Text("Trydent Files stops seeing ${a.display}'s ${k.label} and forgets its sign-in. Nothing in ${k.label} changes.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    cloudSignOut = null
+                    nav.closeAll(c.accounts(k).fsId(a.id))
+                    scope.launch { c.accounts(k).remove(a.id); c.ops.done("Signed out") }
+                }) { Text("Sign out") }
+            },
+            dismissButton = { TextButton(onClick = { cloudSignOut = null }) { Text("Cancel") } },
+        )
+    }
     signOut?.let { a ->
         AlertDialog(
             onDismissRequest = { signOut = null },
@@ -290,11 +340,16 @@ fun NetworkScreen() {
 }
 
 @Composable
-private fun AccountMenu(onSignOut: () -> Unit) {
+private fun AccountMenu(onSignOut: () -> Unit, onKey: (() -> Unit)? = null, keyLabel: String = "app key") {
     var open by remember { mutableStateOf(false) }
     Box {
         TipIconButton(Icons.Rounded.MoreVert, "Account options", onClick = { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (onKey != null) DropdownMenuItem(
+                text = { Text(keyLabel.replaceFirstChar { it.uppercase() } + "…") },
+                leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                onClick = { open = false; onKey() },
+            )
             DropdownMenuItem(
                 text = { Text("Sign out") },
                 leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Logout, null) },
@@ -302,6 +357,13 @@ private fun AccountMenu(onSignOut: () -> Unit) {
             )
         }
     }
+}
+
+/** The port people expect without typing it: the WebDAV server's scheme, FTPS's mode, or the type's own. */
+private fun NetConnection.defaultPort() = when (type) {
+    NetType.WebDav -> if (https) 443 else 80
+    NetType.Ftp -> tls.port
+    else -> type.defaultPort
 }
 
 private class Editor(val connection: NetConnection?, val prefill: ConnectionPrefill?)

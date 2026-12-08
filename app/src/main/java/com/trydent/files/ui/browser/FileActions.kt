@@ -346,12 +346,25 @@ fun FileActionsHost(state: FileActionsState, onChanged: () -> Unit, shownFolder:
                     SheetAction(Icons.Rounded.Link, "Copy address") {
                         act {
                             val n = fs.connection
-                            val scheme = if (n.type == NetType.Smb) "smb" else "sftp"
-                            val user = if (n.type == NetType.Sftp && n.username.isNotBlank()) "${n.username}@" else ""
-                            val port = if (n.port != n.type.defaultPort) ":${n.port}" else ""
-                            val share = if (n.type == NetType.Smb && n.share != null) "/${n.share}" else ""
+                            val address = when (n.type) {
+                                NetType.WebDav ->
+                                    com.trydent.files.core.net.webdav.DavUrl.format(n.https, n.host, n.port, n.basePath) + item.path
+                                NetType.Ftp -> {
+                                    val scheme = if (n.tls == com.trydent.files.core.net.FtpTls.None) "ftp" else "ftps"
+                                    val user = if (n.username.isNotBlank()) "${n.username}@" else ""
+                                    val port = if (n.port != n.tls.port) ":${n.port}" else ""
+                                    "$scheme://$user${n.host}$port${item.path}"
+                                }
+                                else -> {
+                                    val scheme = if (n.type == NetType.Smb) "smb" else "sftp"
+                                    val user = if (n.type == NetType.Sftp && n.username.isNotBlank()) "${n.username}@" else ""
+                                    val port = if (n.port != n.type.defaultPort) ":${n.port}" else ""
+                                    val share = if (n.type == NetType.Smb && n.share != null) "/${n.share}" else ""
+                                    "$scheme://$user${n.host}$port$share${item.path}"
+                                }
+                            }
                             context.getSystemService(ClipboardManager::class.java)
-                                .setPrimaryClip(ClipData.newPlainText("address", "$scheme://$user${n.host}$port$share${item.path}"))
+                                .setPrimaryClip(ClipData.newPlainText("address", address))
                         }
                     }
                 } else if (fs.isRemote) {
