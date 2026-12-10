@@ -64,12 +64,30 @@ class BackupEngine(
         val rel: String,
         val size: Long,
         val mtime: Long,
-        val destExisted: Boolean,
+        /** The file already at the destination (its path as the server lists it), replaced by this copy. */
+        val destExisting: String?,
     )
 
     private class Removal(val destPath: String, val rel: String, val isDir: Boolean)
 
-    private class DestListing(val items: Map<String, FileItem>, val ok: Boolean)
+    private class DestListing(val items: Map<String, FileItem>, val ok: Boolean, private val looseOk: Boolean = false) {
+        /** Entries by [looseName], for servers that change a name they can't store (case, a trailing space or dot). */
+        private val loose: Map<String, List<FileItem>> by lazy { items.values.groupBy { looseName(it.name) } }
+
+        /**
+         * The entry for a source [name]: the exact one, or else (on a server, where [looseOk]) the only one the
+         * server could have made of it. Not on the phone: there "foo" and "Foo" can be two different files.
+         */
+        fun find(name: String): FileItem? = items[name]
+            ?: if (!looseOk || looseName(name).isEmpty()) null else loose[looseName(name)]?.singleOrNull()
+
+        /** Whether [name] could be the server's version of one of the [kept] source names. */
+        fun matchesAny(name: String, kept: Set<String>): Boolean = looseName(name) in kept
+
+        companion object {
+            fun looseName(name: String) = name.trimEnd(' ', '.').lowercase()
+        }
+    }
 
     private lateinit var plan: BackupPlan
     private lateinit var destFs: FileSystem
@@ -298,13 +316,14 @@ class BackupEngine(
                 // Skipped on purpose (Android/data and obb: another source covers them, or they can't be
                 // read without root). Kept above, so a mirror doesn't remove their backup.
                 if (job.skip.any { it == canon }) continue
-                val existing = dest.items[name]
+                val existing = dest.find(name)
                 if (item.isDirectory) {
                     if (existing != null && !existing.isDirectory) {
                         addError(item.path, "a file with that name is in the way at the destination"); continue
                     }
                     stack.addLast(DirJob(
-                        job.fs, item.path, canon, child(job.destPath, name), join(job.rel, name), false, job.skip,
+                        // A loose match is the server's own name for this folder: keep using it.
+                        job.fs, item.path, canon, existing?.path ?: child(job.destPath, name), join(job.rel, name), false, job.skip,
                         destMissing = dest.ok && existing == null,
                     ))
                 } else {
@@ -315,7 +334,11 @@ class BackupEngine(
                 if (old.name.endsWith(BackupRules.PART_SUFFIX)) runCatching { destFs.delete(old.path) }
             }
             if (mirror && dest.ok) {
-                val extra = dest.items.values.filter { it.name !in keep && !it.name.endsWith(BackupRules.PART_SUFFIX) }
+                // An entry that only loosely matches a kept name is that file as the server stored it: never remove it.
+                val keepLoose = keep.mapTo(HashSet()) { DestListing.looseName(it) }
+                val extra = dest.items.values.filter {
+                    it.name !in keep && !dest.matchesAny(it.name, keepLoose) && !it.name.endsWith(BackupRules.PART_SUFFIX)
+                }
                 // A source that lists as empty while its backup isn't (storage not mounted yet, a folder
                 // swapped for an empty one): don't trust it. Folders count too: a whole-phone backup's
                 // top level is nearly all folders.
@@ -333,7 +356,7 @@ class BackupEngine(
         filesSeen++
         if (filesSeen % 50 == 0) reportScan()
         val relPath = join(rel, name)
-        val existing = dest.items[name]
+        val existing = dest.find(name)
         if (existing != null && existing.isDirectory) {
             addError(item.path, "a folder with that name is in the way at the destination"); return
         }
@@ -346,7 +369,7 @@ class BackupEngine(
             else -> true
         }
         if (need) {
-            todos += Todo(fs, item.path, destDir, name, relPath, item.size, item.lastModified, existing != null)
+            todos += Todo(fs, item.path, destDir, name, relPath, item.size, item.lastModified, existing?.path)
             bytesTotal += item.size
         }
     }
@@ -357,7 +380,7 @@ class BackupEngine(
         return try {
             val items = destFs.list(path).filter { it.name != "." && it.name != ".." }
             knownDirs += path
-            DestListing(items.associateBy { it.name }, true)
+            DestListing(items.associateBy { it.name }, true, looseOk = destFs.isRemote)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             val missing = try { !destFs.exists(path) } catch (e2: CancellationException) { throw e2 } catch (e2: Exception) {
                 throw RunFailed(if (isLoss(e2)) "Lost the connection to $label" else "Can't open the backup folder on $label: ${e2.message ?: e.message}")
@@ -431,7 +454,7 @@ class BackupEngine(
         }
         failure?.let { bytesDone = before + t.size; throw it }
         try {
-            if (t.destExisted) destFs.delete(final)
+            if (t.destExisting != null) destFs.delete(t.destExisting)
             val newPath = destFs.rename(part, t.name)
             runCatching { destFs.setModified(newPath, t.mtime) }
             if (download) touched += paths.canon(FsLocation(destFsId, newPath))

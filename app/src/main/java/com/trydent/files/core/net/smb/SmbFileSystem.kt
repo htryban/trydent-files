@@ -239,13 +239,13 @@ class SmbFileSystem(
 
     private class Target(val share: String?, val rel: String)
 
-    /** Splits an app path into the share and the path inside it ('\\'-separated, no leading slash). */
+    /** Splits an app path into the share and the path inside it ('\\'-separated, no leading slash, names as [SmbNames] stores them). */
     private fun target(path: String): Target {
         val p = path.trim('/')
         val fixed = fixedShare
-        if (fixed != null) return Target(fixed, p.replace('/', '\\'))
+        if (fixed != null) return Target(fixed, SmbNames.encodePath(p))
         if (p.isEmpty()) return Target(null, "")
-        return Target(p.substringBefore('/'), p.substringAfter('/', "").replace('/', '\\'))
+        return Target(p.substringBefore('/'), SmbNames.encodePath(p.substringAfter('/', "")))
     }
 
     private fun needShare(t: Target): String = t.share ?: throw FsException("Open a share first")
@@ -261,7 +261,7 @@ class SmbFileSystem(
         } else {
             diskShare(t.share).list(t.rel).filter { it.fileName != "." && it.fileName != ".." }.map { e ->
                 FileItem(
-                    location = FsLocation(id, child(path.trimEnd('/').ifEmpty { "/" }, e.fileName)),
+                    location = FsLocation(id, child(path.trimEnd('/').ifEmpty { "/" }, SmbNames.decode(e.fileName))),
                     isDirectory = EnumWithValue.EnumUtils.isSet(e.fileAttributes, FileAttributes.FILE_ATTRIBUTE_DIRECTORY),
                     size = e.endOfFile,
                     lastModified = maxOf(e.changeTime.toEpochMillis(), e.lastWriteTime.toEpochMillis()),
