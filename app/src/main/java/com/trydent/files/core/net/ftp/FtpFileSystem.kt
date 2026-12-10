@@ -4,6 +4,7 @@ import com.trydent.files.core.net.FtpTls
 import com.trydent.files.core.net.NetConnection
 import com.trydent.files.core.net.NetFileSystem
 import com.trydent.files.core.net.NetProblem
+import com.trydent.files.core.net.NetRoutes
 import com.trydent.files.core.net.NetSecrets
 import com.trydent.files.core.net.NetTestResult
 import com.trydent.files.core.net.PinnedTrust
@@ -61,10 +62,12 @@ class FtpFileSystem(
 
     // ---- connections ----
 
-    private fun open(): Conn {
+    private fun open(): Conn = NetRoutes.connecting(connection) { host -> openTo(host) }
+
+    private fun openTo(host: String): Conn {
         Providers.install()
         val secure = connection.tls != FtpTls.None
-        val ftp = if (secure) FtpsClient(connection.tls == FtpTls.Implicit, trust.sslContext(), trust, connection.host, connection.port) else FTPClient()
+        val ftp = if (secure) FtpsClient(connection.tls == FtpTls.Implicit, trust.sslContext(), trust, host, connection.port) else FTPClient()
         try {
             ftp.connectTimeout = CONNECT_TIMEOUT
             ftp.defaultTimeout = IO_TIMEOUT
@@ -72,7 +75,7 @@ class FtpFileSystem(
             ftp.setDataTimeout(Duration.ofMillis(IO_TIMEOUT.toLong()))
             ftp.bufferSize = 64 * 1024
             ftp.setControlKeepAliveTimeout(Duration.ofSeconds(30))
-            ftp.connect(connection.host, connection.port)
+            ftp.connect(host, connection.port)
             if (!FTPReply.isPositiveCompletion(ftp.replyCode)) {
                 throw NetProblem(connection.id, "The server refused the connection: ${text(ftp)}")
             }
@@ -195,7 +198,7 @@ class FtpFileSystem(
         }
         return when (e) {
             is UnknownHostException, is ConnectException, is NoRouteToHostException, is SocketTimeoutException ->
-                NetProblem(connection.id, "Can't reach ${connection.host}", e)
+                NetProblem(connection.id, "Can't reach ${NetRoutes.current(connection)}", e)
             is FTPConnectionClosedException -> NetProblem(connection.id, "The server closed the connection", e)
             is IOException -> FsException(e.message ?: "Connection problem", e)
             else -> FsException(e.message ?: e.javaClass.simpleName, e)
@@ -292,7 +295,7 @@ class FtpFileSystem(
     override suspend fun exists(path: String): Boolean = pooled { c -> lookup(c, path) != null }
 
     override suspend fun details(path: String): Map<String, String> = buildMap {
-        put("Server", "${connection.host}:${connection.port}")
+        put("Server", "${NetRoutes.current(connection)}:${connection.port}")
         put("Protocol", when (connection.tls) {
             FtpTls.None -> "FTP (not encrypted)"
             FtpTls.Explicit -> "FTPS (explicit TLS)"
@@ -403,6 +406,13 @@ class FtpFileSystem(
                 runCatching { kotlinx.coroutines.runBlocking { pooled { it.ftp.deleteFile(path) } } }
             }
         }
+    }
+
+    /** MFMT; servers without it answer with an error, and the date stays the upload time. */
+    override suspend fun setModified(path: String, millis: Long): Boolean = pooled { c ->
+        val stamp = java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
+            .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.ofEpochMilli(millis))
+        c.ftp.setModificationTime(path, stamp)
     }
 
     override suspend fun mkdir(path: String) = pooled { c ->

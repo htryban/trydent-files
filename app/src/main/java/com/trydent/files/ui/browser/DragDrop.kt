@@ -1,6 +1,12 @@
 package com.trydent.files.ui.browser
 
 import android.content.ClipData
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
+import androidx.compose.runtime.DisposableEffect
+import androidx.core.app.MultiWindowModeChangedInfo
+import androidx.core.util.Consumer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -61,7 +67,8 @@ import com.trydent.files.core.vfs.FileItem
 import com.trydent.files.core.vfs.FsLocation
 
 /**
- * What travels with a drag between panes. Local to the app: other apps get only the names.
+ * What travels with a drag between panes (the drag's local state, which only this app sees; other
+ * apps get the files as content links, see [FileDragSource.external]).
  * [from]: the folder dragged from (null for categories). [done]: clears the source's selection.
  */
 class FileDrag(val items: List<FileItem>, val from: FsLocation?, val pane: Int, val done: () -> Unit)
@@ -76,6 +83,8 @@ class FileDragSource(
     val from: FsLocation?,
     val pane: Int,
     val done: () -> Unit,
+    /** The dragged items as other apps can take them (see [FileOpener.dragClip]), or null to keep the drag in the app. */
+    val external: ((List<FileItem>) -> ClipData?)? = null,
 )
 
 /**
@@ -122,10 +131,14 @@ private suspend fun DragAndDropSourceScope.holdThenDrag(source: FileDragSource, 
                     if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop * 2) break
                 }
                 val items = source.items(item)
+                // Files the app can read where they are go to other apps too (an app side by side, a
+                // chat box), with read access granted on drop; the rest stay a drag between panes.
+                val outside = source.external?.invoke(items)
                 startTransfer(
                     DragAndDropTransferData(
-                        clipData = ClipData.newPlainText("files", items.joinToString("\n") { it.name }),
+                        clipData = outside ?: ClipData.newPlainText("files", items.joinToString("\n") { it.name }),
                         localState = FileDrag(items, source.from, source.pane, source.done),
+                        flags = if (outside != null) View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ else 0,
                     ),
                 )
             }
@@ -247,4 +260,20 @@ fun PaneDropZone(
             },
         )
     }
+}
+
+/**
+ * True while the app shares the screen with other apps (split screen, a free-form window): then a
+ * file dragged out of a list can be dropped into one of them, so lists offer dragging even with one pane.
+ */
+@Composable
+fun rememberMultiWindow(): Boolean {
+    val activity = LocalActivity.current as? ComponentActivity
+    var multi by remember(activity) { mutableStateOf(activity?.isInMultiWindowMode == true) }
+    DisposableEffect(activity) {
+        val listener = Consumer<MultiWindowModeChangedInfo> { multi = it.isInMultiWindowMode }
+        activity?.addOnMultiWindowModeChangedListener(listener)
+        onDispose { activity?.removeOnMultiWindowModeChangedListener(listener) }
+    }
+    return multi
 }

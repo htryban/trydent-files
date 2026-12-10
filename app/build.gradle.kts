@@ -88,6 +88,7 @@ android {
 
 dependencies {
     implementation(libs.androidx.core)
+    implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.splashscreen)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.compose.bom))

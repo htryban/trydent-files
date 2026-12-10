@@ -4,6 +4,7 @@ package com.trydent.files.ui.video
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +29,8 @@ import com.trydent.files.LocalAppContainer
 import com.trydent.files.core.util.Format as Fmt
 import com.trydent.files.core.vfs.FileItem
 import com.trydent.files.ui.components.AppBottomSheet
+import com.trydent.files.ui.viewer.InfoField
+import com.trydent.files.ui.viewer.InfoTitle
 import java.util.Locale
 
 internal class TrackChoice(val group: Tracks.Group, val index: Int, val label: String, val detail: String, val selected: Boolean)
@@ -57,7 +60,7 @@ private fun trackName(f: Format, n: Int): String {
 }
 
 /** The codec by the name people know it (H.264, AAC), not its mime type. */
-private fun codecName(mime: String?): String? = when (mime) {
+internal fun codecName(mime: String?): String? = when (mime) {
     null -> null
     "video/avc" -> "H.264"
     "video/hevc" -> "H.265"
@@ -139,9 +142,9 @@ private fun ChoiceRow(label: String, detail: String, selected: Boolean, onClick:
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** The info panel's rows for the video that's playing. */
 @Composable
-internal fun VideoInfoSheet(item: FileItem, player: Player, onDismiss: () -> Unit) {
+internal fun ColumnScope.VideoInfoContent(item: FileItem, player: Player) {
     val exo = player as? androidx.media3.exoplayer.ExoPlayer
     val video = exo?.videoFormat
     val audio = exo?.audioFormat
@@ -167,15 +170,6 @@ internal fun VideoInfoSheet(item: FileItem, player: Player, onDismiss: () -> Uni
             ).joinToString(" · "))
         }
     }
-    AppBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
-            SheetTitle("Info")
-            rows.forEach { (k, v) ->
-                Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp)) {
-                    Text(k, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(v, style = MaterialTheme.typography.bodyLarge)
-                }
-            }
-        }
-    }
+    InfoTitle("Info")
+    rows.forEach { (k, v) -> InfoField(k, v) }
 }

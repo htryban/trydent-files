@@ -34,6 +34,8 @@ import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Theaters
+import androidx.compose.material.icons.rounded.VerticalSplit
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.Work
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -108,10 +110,13 @@ val CategoryRef.icon: ImageVector
     get() = when (this) {
         is CategoryRef.Builtin -> category.icon
         is CategoryRef.Custom -> CategoryIcons.of(custom.icon).icon
+        // Home draws a pair's tile icon itself (PairIcon).
+        is CategoryRef.Panes -> if (pair.stacked) Icons.Rounded.ViewAgenda else Icons.Rounded.VerticalSplit
     }
 
 val CategoryRef.accent: Accent
     get() = when (this) {
         is CategoryRef.Builtin -> category.accent
         is CategoryRef.Custom -> CategoryIcons.of(custom.icon).accent
+        is CategoryRef.Panes -> Accent.Teal
     }

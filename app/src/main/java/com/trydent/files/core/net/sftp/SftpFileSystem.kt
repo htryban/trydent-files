@@ -3,6 +3,7 @@ package com.trydent.files.core.net.sftp
 import com.trydent.files.core.net.NetConnection
 import com.trydent.files.core.net.NetFileSystem
 import com.trydent.files.core.net.NetProblem
+import com.trydent.files.core.net.NetRoutes
 import com.trydent.files.core.net.NetSecrets
 import com.trydent.files.core.net.NetTestResult
 import com.trydent.files.core.net.Providers
@@ -44,6 +45,8 @@ class SftpFileSystem(
     override val connection: NetConnection,
     private val secrets: () -> NetSecrets?,
     private val hosts: KnownHosts,
+    /** The address the server's key is stored under; differs from the connected host when testing a second address. */
+    private val keyHost: String = connection.host,
 ) : NetFileSystem {
     override val id = connection.fsId
     override val label: String get() = connection.name
@@ -73,14 +76,19 @@ class SftpFileSystem(
     private fun connect(): SFTPClient {
         Providers.install()
         reset()
-        val verifier = hosts.Verifier(connection.id)
+        return NetRoutes.connecting(connection) { host -> connectTo(host) }
+    }
+
+    private fun connectTo(host: String): SFTPClient {
+        reset()
+        val verifier = hosts.Verifier(connection.id, keyHost)
         val config = DefaultConfig().apply { keepAliveProvider = KeepAliveProvider.KEEP_ALIVE }
         val c = SSHClient(config)
         try {
             c.connectTimeout = CONNECT_TIMEOUT
             c.timeout = IO_TIMEOUT
             c.addHostKeyVerifier(verifier)
-            c.connect(connection.host, connection.port)
+            c.connect(host, connection.port)
             c.connection.keepAlive.keepAliveInterval = 30
             authenticate(c)
             val s = c.newSFTPClient()
@@ -117,14 +125,14 @@ class SftpFileSystem(
             e,
         )
         is ConnectException, is NoRouteToHostException, is UnknownHostException, is SocketTimeoutException ->
-            NetProblem(connection.id, "Can't reach ${connection.host}", e)
+            NetProblem(connection.id, "Can't reach ${NetRoutes.current(connection)}", e)
         is SFTPException -> when (e.statusCode) {
             Response.StatusCode.NO_SUCH_FILE, Response.StatusCode.NO_SUCH_PATH -> FsException("Not found", e)
             Response.StatusCode.PERMISSION_DENIED -> FsException("Access denied", e)
             else -> FsException(e.message ?: "The server refused", e)
         }
         is IOException -> if (ssh?.isConnected == false || sftp == null) {
-            NetProblem(connection.id, "Can't reach ${connection.host}: ${e.message ?: "connection lost"}", e)
+            NetProblem(connection.id, "Can't reach ${NetRoutes.current(connection)}: ${e.message ?: "connection lost"}", e)
         } else FsException(e.message ?: "Connection problem", e)
         else -> FsException(e.message ?: e.javaClass.simpleName, e)
     }
@@ -163,7 +171,7 @@ class SftpFileSystem(
     override suspend fun exists(path: String): Boolean = io { s -> s.statExistence(path) != null }
 
     override suspend fun details(path: String): Map<String, String> = buildMap {
-        put("Server", "${connection.host}:${connection.port}")
+        put("Server", "${NetRoutes.current(connection)}:${connection.port}")
         ssh?.transport?.serverVersion?.let { put("Software", it) }
         put("Protocol", "SFTP over SSH")
     }
@@ -244,6 +252,12 @@ class SftpFileSystem(
     }
 
     override suspend fun chmod(path: String, mode: Int) = io { s -> s.chmod(path, mode and 0xFFF) }
+
+    override suspend fun setModified(path: String, millis: Long): Boolean = io { s ->
+        val secs = millis / 1000
+        s.setattr(path, net.schmizz.sshj.sftp.FileAttributes.Builder().withAtimeMtime(secs, secs).build())
+        true
+    }
 
     // ---- items ----
 

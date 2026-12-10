@@ -52,6 +52,11 @@ class RootFileSystem(private val root: RootManager) : FileSystem {
     }
     override suspend fun openOutput(path: String): OutputStream = io { root.fs().fs.getFile(path).newOutputStream() }
 
+    override suspend fun setModified(path: String, millis: Long): Boolean = io {
+        val secs = String.format(java.util.Locale.US, "%d.%03d", millis / 1000, millis % 1000)
+        Shell.cmd("touch -m -d @$secs -- ${quote(path)}").exec().isSuccess
+    }
+
     override suspend fun chmod(path: String, mode: Int) = io { root.fs().chmod(path, mode) }
     override suspend fun chown(path: String, uid: Int, gid: Int) = io { root.fs().chown(path, uid, gid) }
 

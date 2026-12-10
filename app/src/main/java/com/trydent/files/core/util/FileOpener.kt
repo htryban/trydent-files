@@ -27,6 +27,63 @@ object FileOpener {
         context: Context, fs: FileSystem, item: FileItem, progress: ((Long) -> Unit)? = null,
     ): Uri = FileProvider.getUriForFile(context, authority(context), readableFile(context, fs, item, progress))
 
+    /**
+     * What other apps get when files are dragged out to them: links to the [items] the app can read where
+     * they are (folders, network and cloud files left out: there's no time to download mid-gesture), typed
+     * so a drop target can tell pictures from documents. Null when none qualify.
+     *
+     * Files in the media index go as its links (content://media/...): every app can reach that provider,
+     * so a drop target that looks a file up before it asks for the drop's read access (Teams does) gets an
+     * answer, and the access the drag grants then lets it read. Other files go through the app's own provider.
+     */
+    fun dragClip(context: Context, fileSystems: FileSystems, items: List<FileItem>): ClipData? {
+        val files = items.filter { !it.isDirectory }.distinctBy { it.path }.mapNotNull { item ->
+            fileSystems.find(item.location.fsId)?.localPath(item.path)?.let(::File)?.takeIf { it.canRead() }
+        }
+        if (files.isEmpty()) return null
+        val indexed = runCatching { mediaUris(context, files.map { it.path }) }.getOrDefault(emptyMap())
+        val uris = files.mapNotNull { f ->
+            indexed[f.path] ?: runCatching { FileProvider.getUriForFile(context, authority(context), f) }.getOrNull()
+        }.distinct()
+        if (uris.isEmpty()) return null
+        val types = uris.map { context.contentResolver.getType(it) ?: "application/octet-stream" }.distinct()
+        val label = files.joinToString(", ") { it.name }
+        return ClipData(android.content.ClipDescription(label, types.toTypedArray()), ClipData.Item(uris.first())).apply {
+            uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+        }
+    }
+
+    /** The media index's links for [paths] it holds, by path: typed (images, video, audio) where it can be. */
+    private fun mediaUris(context: Context, paths: List<String>): Map<String, Uri> {
+        // The volume column (needed to build the links) is Android 10's.
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return emptyMap()
+        val out = HashMap<String, Uri>()
+        val cols = arrayOf(
+            android.provider.MediaStore.MediaColumns._ID, android.provider.MediaStore.MediaColumns.DATA,
+            android.provider.MediaStore.MediaColumns.VOLUME_NAME, android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE,
+        )
+        for (chunk in paths.chunked(200)) {
+            val where = "${android.provider.MediaStore.MediaColumns.DATA} IN (${chunk.joinToString { "?" }})"
+            context.contentResolver.query(
+                android.provider.MediaStore.Files.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL), cols, where, chunk.toTypedArray(), null,
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    val path = c.getString(1) ?: continue
+                    val volume = c.getString(2) ?: android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+                    val collection = when (c.getInt(3)) {
+                        android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE -> android.provider.MediaStore.Images.Media.getContentUri(volume)
+                        android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> android.provider.MediaStore.Video.Media.getContentUri(volume)
+                        android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO -> android.provider.MediaStore.Audio.Media.getContentUri(volume)
+                        else -> android.provider.MediaStore.Files.getContentUri(volume)
+                    }
+                    out[path] = android.content.ContentUris.withAppendedId(collection, id)
+                }
+            }
+        }
+        return out
+    }
+
     /** The file itself when the app process can read it, else a copy in the cache (root-only paths, network files). */
     suspend fun readableFile(
         context: Context, fs: FileSystem, item: FileItem, progress: ((Long) -> Unit)? = null,

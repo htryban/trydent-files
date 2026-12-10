@@ -1,15 +1,14 @@
 package com.trydent.files.ui.viewer
 
 import android.graphics.BitmapFactory
-import com.trydent.files.ui.components.AppBottomSheet
 import android.media.ExifInterface
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,11 +19,9 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Place
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -32,7 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.trydent.files.LocalAppContainer
 import com.trydent.files.core.util.FileOpener
@@ -130,9 +126,9 @@ class PhotoDetails(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** The rows of the info panel for the picture [item]: when, size, camera, place, folder. */
 @Composable
-fun PhotoInfoSheet(item: FileItem, onDismiss: () -> Unit, onShowInFolder: (() -> Unit)?) {
+fun ColumnScope.PhotoInfoContent(item: FileItem, onShowInFolder: (() -> Unit)?) {
     val c = LocalAppContainer.current
     val context = LocalContext.current
     val details by produceState<PhotoDetails?>(null, item.location) {
@@ -145,39 +141,28 @@ fun PhotoInfoSheet(item: FileItem, onDismiss: () -> Unit, onShowInFolder: (() ->
             null
         }
     }
-    AppBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
-            Text(
-                item.name,
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 3,
-                overflow = TextOverflow.MiddleEllipsis,
-                modifier = Modifier.padding(horizontal = 24.dp),
-            )
-            Spacer(Modifier.height(12.dp))
-            val d = details
-            if (d?.taken != null) {
-                InfoRow(Icons.Rounded.CalendarMonth, "Taken", Format.dateTime(d.taken))
-            } else {
-                InfoRow(Icons.Rounded.CalendarMonth, "Modified", Format.dateTime(item.lastModified))
-            }
-            InfoRow(Icons.Rounded.Image, "Picture", listOfNotNull(d?.resolution, Format.size(item.size)).joinToString(" · "))
-            if (d?.camera != null || d?.exposure != null) {
-                InfoRow(Icons.Rounded.PhotoCamera, "Camera", d.camera ?: "Unknown camera", d.exposure)
-            }
-            if (d?.latitude != null && d.longitude != null) {
-                val at = "%.5f, %.5f".format(Locale.US, d.latitude, d.longitude)
-                InfoRow(Icons.Rounded.Place, "Location", at, "Open in maps") {
-                    if (!FileOpener.openLink(context, "geo:$at?q=$at")) c.ops.message("No maps app installed")
-                }
-            }
-            InfoRow(Icons.Rounded.Folder, "Folder", item.location.parent?.path ?: "/", onClick = onShowInFolder)
+    InfoTitle(item.name)
+    val d = details
+    if (d?.taken != null) {
+        InfoRow(Icons.Rounded.CalendarMonth, "Taken", Format.dateTime(d.taken))
+    } else {
+        InfoRow(Icons.Rounded.CalendarMonth, "Modified", Format.dateTime(item.lastModified))
+    }
+    InfoRow(Icons.Rounded.Image, "Picture", listOfNotNull(d?.resolution, Format.size(item.size)).joinToString(" · "))
+    if (d?.camera != null || d?.exposure != null) {
+        InfoRow(Icons.Rounded.PhotoCamera, "Camera", d.camera ?: "Unknown camera", d.exposure)
+    }
+    if (d?.latitude != null && d.longitude != null) {
+        val at = "%.5f, %.5f".format(Locale.US, d.latitude, d.longitude)
+        InfoRow(Icons.Rounded.Place, "Location", at, "Open in maps") {
+            if (!FileOpener.openLink(context, "geo:$at?q=$at")) c.ops.message("No maps app installed")
         }
     }
+    InfoRow(Icons.Rounded.Folder, "Folder", item.location.parent?.path ?: "/", onClick = onShowInFolder)
 }
 
 @Composable
-private fun InfoRow(icon: ImageVector, label: String, value: String, detail: String? = null, onClick: (() -> Unit)? = null) {
+internal fun InfoRow(icon: ImageVector, label: String, value: String, detail: String? = null, onClick: (() -> Unit)? = null) {
     Row(
         Modifier
             .fillMaxWidth()

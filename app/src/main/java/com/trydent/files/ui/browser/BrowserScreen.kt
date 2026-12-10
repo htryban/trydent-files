@@ -35,6 +35,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Bookmark
@@ -78,6 +80,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberUpdatedState
 import com.trydent.files.ui.LocalCornerFab
+import com.trydent.files.ui.LocalFabElsewhere
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -117,6 +120,7 @@ import com.trydent.files.core.vfs.FsLocation
 import com.trydent.files.core.vfs.LocalFileSystem
 import com.trydent.files.core.vfs.RootFileSystem
 import com.trydent.files.ui.LocalNavigator
+import com.trydent.files.ui.PaneSide
 import com.trydent.files.ui.Route
 import com.trydent.files.core.text.TextFiles
 import com.trydent.files.ui.heldWhileSliding
@@ -171,6 +175,7 @@ class BrowserViewModel(private val c: AppContainer, val location: FsLocation) : 
     private val selection = MutableStateFlow<Set<String>>(emptySet())
     private val signIn = MutableStateFlow<String?>(null)
     val fs get() = c.fileSystems[location]
+    val tailscale = TailscaleOffer(c, viewModelScope) { load() }
 
     private val sortKey = location.toString()
     private val primary = c.storage.primaryPath
@@ -231,7 +236,9 @@ class BrowserViewModel(private val c: AppContainer, val location: FsLocation) : 
                 } else fs.list(location.path)
                 error.value = null
                 signIn.value = null
+                tailscale.onLoaded()
             } catch (e: NetProblem) {
+                tailscale.onError(e)
                 error.value = e.message
                 signIn.value = "net:${e.connId}"
             } catch (e: CloudSignInNeeded) {
@@ -305,6 +312,7 @@ fun BrowserScreen(location: FsLocation) {
     val c = LocalAppContainer.current
     val nav = LocalNavigator.current
     val context = LocalContext.current
+    val multiWindow = rememberMultiWindow()
     val scope = rememberCoroutineScope()
     val vm = viewModel(key = location.toString()) { BrowserViewModel(c, location) }
     val live by vm.state.collectAsStateWithLifecycle()
@@ -321,6 +329,8 @@ fun BrowserScreen(location: FsLocation) {
     val signInToDrive = rememberDriveSignIn { vm.load() }
     val signInToCloud = rememberCloudSignIn { _, _ -> vm.load() }
     var editingConnection by remember { mutableStateOf<String?>(null) }
+    val tsStep by vm.tailscale.step.collectAsStateWithLifecycle()
+    if (tsStep == TailscaleOffer.Step.Ask) TailscaleAskDialog(vm.tailscale)
     var newDialog by remember { mutableStateOf<Boolean?>(null) } // true = folder, false = file
     var newForClip by remember { mutableStateOf(false) } // the folder is for what's on the clipboard: open it
     var addOpen by remember { mutableStateOf(false) }
@@ -343,6 +353,7 @@ fun BrowserScreen(location: FsLocation) {
     val drop = rememberPaneDropState(location, nav.pane, enabled = nav.dual)
     // On a rail, the window's corner draws the button (see CornerFabHost); else the Scaffold does.
     val corner = LocalCornerFab.current
+    val fabElsewhere = LocalFabElsewhere.current
     val shareList = location.path == "/" && (c.fileSystems.find(location.fsId) as? NetFileSystem)?.connection?.let { it.type == NetType.Smb && it.share == null } == true
     val fab: @Composable () -> Unit = {
         BrowserFab(
@@ -357,7 +368,8 @@ fun BrowserScreen(location: FsLocation) {
     val latestFab = rememberUpdatedState(fab)
     if (corner != null) DisposableEffect(corner) {
         corner.register(vm) { latestFab.value() }
-        onDispose { corner.unregister(vm) }
+        // Handing the corner to the other pane closes this one's menus, so they aren't open when it comes back.
+        onDispose { corner.unregister(vm); addOpen = false; clipOpen = false }
     }
     val exclusions = settings.searchExcluded
     // The exclusion that keeps this folder out of search (it, or a folder above it).
@@ -490,13 +502,13 @@ fun BrowserScreen(location: FsLocation) {
                 )
             }
         },
-        floatingActionButton = { if (corner == null) fab() },
+        floatingActionButton = { if (corner == null && !fabElsewhere) fab() },
         bottomBar = {
             val other = nav.otherLocation
             when {
                 selecting && other != null && other != location -> TransferBar(
                     destination = other.displayName(c.storage.primaryPath),
-                    toRight = nav.pane == 0,
+                    side = nav.otherSide,
                     onCopy = { c.ops.transfer(vm.selected(), other, move = false); vm.clearSelection() },
                     onMove = { c.ops.transfer(vm.selected(), other, move = true); vm.clearSelection() },
                 )
@@ -555,6 +567,8 @@ fun BrowserScreen(location: FsLocation) {
             val bottom = PaddingValues(bottom = pad.calculateBottomPadding() + 96.dp)
             when {
                 state.loading -> FileCollectionSkeleton(settings.viewMode == ViewMode.Grid, bottom)
+                state.error != null && (tsStep == TailscaleOffer.Step.Connecting || tsStep == TailscaleOffer.Step.Failed) ->
+                    TailscaleProgress(vm.tailscale, failed = tsStep == TailscaleOffer.Step.Failed)
                 state.error != null -> ErrorState(
                     message = state.error!!,
                     canUseRoot = location.fsId == LocalFileSystem.ID && root is RootState.Granted,
@@ -566,6 +580,7 @@ fun BrowserScreen(location: FsLocation) {
                         if (who.startsWith("cloud:")) { { CloudKind.of(who.removePrefix("cloud:"))?.let(signInToCloud.start) } } else { { signInToDrive(who) } }
                     },
                     editConnection = state.signIn?.takeIf { it.startsWith("net:") }?.let { id -> { editingConnection = id.removePrefix("net:") } },
+                    tailscale = if (tsStep == TailscaleOffer.Step.Offer || tsStep == TailscaleOffer.Step.Ask) vm.tailscale::connect else null,
                 )
                 else -> PaneDropZone(
                     drop = drop,
@@ -601,12 +616,13 @@ fun BrowserScreen(location: FsLocation) {
                             onRevealed = nav::clearReveal,
                             scrollLabel = remember(state.sort) { sortScrollLabel(state.sort) },
                             excluded = excludedHere,
-                            drag = if (nav.dual) FileDragSource(
+                            drag = if (nav.dual || multiWindow) FileDragSource(
                                 enabled = true,
                                 items = { vm.selected().ifEmpty { listOf(it) } },
                                 from = location,
                                 pane = nav.pane,
                                 done = vm::clearSelection,
+                                external = { com.trydent.files.core.util.FileOpener.dragClip(context, c.fileSystems, it) },
                             ) else null,
                         )
                     }
@@ -683,7 +699,7 @@ private fun Breadcrumbs(location: FsLocation, primaryPath: String, rootFs: Boole
 }
 
 @Composable
-private fun TransferBar(destination: String, toRight: Boolean, onCopy: () -> Unit, onMove: () -> Unit) {
+private fun TransferBar(destination: String, side: PaneSide, onCopy: () -> Unit, onMove: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.tertiaryContainer,
         shape = MaterialTheme.shapes.extraLarge,
@@ -694,7 +710,12 @@ private fun TransferBar(destination: String, toRight: Boolean, onCopy: () -> Uni
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                if (toRight) Icons.AutoMirrored.Rounded.ArrowForward else Icons.AutoMirrored.Rounded.ArrowBack,
+                when (side) {
+                    PaneSide.Right -> Icons.AutoMirrored.Rounded.ArrowForward
+                    PaneSide.Left -> Icons.AutoMirrored.Rounded.ArrowBack
+                    PaneSide.Below -> Icons.Rounded.ArrowDownward
+                    PaneSide.Above -> Icons.Rounded.ArrowUpward
+                },
                 null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onTertiaryContainer,
             )
             Spacer(Modifier.width(8.dp))
@@ -735,6 +756,7 @@ private fun ErrorState(
     onRetry: () -> Unit,
     signIn: (() -> Unit)? = null,
     editConnection: (() -> Unit)? = null,
+    tailscale: (() -> Unit)? = null,
 ) {
     EmptyState(
         icon = Icons.Rounded.Lock,
@@ -747,8 +769,13 @@ private fun ErrorState(
         message = message,
         tone = Accent.Red.tone(),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Wraps: three buttons don't fit side by side on the outer screen.
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             TextButton(onClick = onRetry) { Text("Retry") }
+            if (tailscale != null) FilledTonalButton(onClick = tailscale) { Text("Connect to Tailscale") }
             when {
                 signIn != null -> Button(onClick = signIn) { Text("Sign in") }
                 editConnection != null -> Button(onClick = editConnection) { Text("Edit connection") }

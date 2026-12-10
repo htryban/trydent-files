@@ -15,6 +15,10 @@
     <!-- Network shares and cloud storage. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- To see whether Tailscale is installed and to ask it to connect (see core/net/Tailscale.kt). -->
+    <queries>
+        <package android:name="com.tailscale.ipn" />
+    </queries>
     <!-- Opening .apk files hands them to the package installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Lets the in-app updater install its own updates without a confirmation (Android 12+). -->
@@ -23,7 +27,17 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Android 16 Live Updates: running transfers and backups pinned to the lock screen and status bar. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Scheduled backups: a foreground service, jobs that survive a reboot, the battery exemption, Wi-Fi names. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
 
     <!--
       Sees every installed app: to find root managers installed under a renamed package, to let
@@ -78,6 +92,21 @@
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <service
+            android:name=".core.autobackup.BackupJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <service
+            android:name=".core.ops.TransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".core.autobackup.BackupService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".core.audio.PlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
@@ -85,6 +114,16 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <!-- Notices a transfer cut off by an update or a reboot. -->
+        <receiver
+            android:name=".core.ops.OpsCheckReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <!-- The installer's verdict for an in-app update. -->
         <receiver

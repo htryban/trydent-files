@@ -38,6 +38,8 @@ import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.Icon
 import com.trydent.files.core.cloud.drive.DriveFileSystem
@@ -466,7 +468,7 @@ fun SettingsScreen() {
                     val on = id in s.searchIndexNetwork
                     GroupRow(
                         title,
-                        Icons.Rounded.Cloud,
+                        com.trydent.files.ui.components.BrandIcons.GoogleDrive,
                         Accent.Blue.tone(),
                         subtitle = networkIndexText(
                             on, netStatus[id],
@@ -582,6 +584,17 @@ fun SettingsScreen() {
         }
 
         entry(
+            "Backup and restore", "Scheduled backups",
+            "backup backups nas sync schedule swift scheduled copy cloud automatic Copy your files to a NAS or cloud on a schedule",
+        ) {
+            GroupRow(
+                "Scheduled backups", Icons.Rounded.Backup, Accent.Green.tone(),
+                subtitle = "Copy your files to a NAS or cloud on a schedule",
+                onClick = { nav.push(Route.Backups) },
+                trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            )
+        }
+        entry(
             "Backup and restore", "Export settings",
             "backup export save transfer Save your settings, categories, default apps and connections to a file. Passwords aren't included",
         ) {
@@ -599,6 +612,26 @@ fun SettingsScreen() {
                 "Import settings", Icons.Rounded.Download, Accent.Teal.tone(),
                 subtitle = "Restore from an exported file, on this phone or another",
                 onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+            )
+        }
+
+        entry("Background", "Background activity", "battery background unrestricted optimization optimisation restrictions transfer stopped kill power") {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            var exempt by remember { mutableStateOf(com.trydent.files.core.ops.BatteryExemption.isExempt(ctx)) }
+            LifecycleResumeEffect(Unit) {
+                exempt = com.trydent.files.core.ops.BatteryExemption.isExempt(ctx)
+                onPauseOrDispose { }
+            }
+            GroupRow(
+                "Background activity", Icons.Rounded.Autorenew, Accent.Green.tone(),
+                subtitle = if (exempt) "Unrestricted" else "Battery optimized: long transfers may be stopped",
+                onClick = {
+                    if (exempt) com.trydent.files.core.ops.BatteryExemption.openSettings(ctx)
+                    else com.trydent.files.core.ops.BatteryExemption.request(ctx)
+                },
+                trailing = if (exempt) null else ({
+                    androidx.compose.material3.Button(onClick = { com.trydent.files.core.ops.BatteryExemption.request(ctx) }) { Text("Allow") }
+                }),
             )
         }
 

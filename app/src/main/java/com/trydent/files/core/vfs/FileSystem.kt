@@ -56,6 +56,9 @@ interface FileSystem {
     }
     suspend fun openOutput(path: String): OutputStream
 
+    /** Sets the modified time of a file. True if it was set; false where the file system can't (the default). */
+    suspend fun setModified(path: String, millis: Long): Boolean = false
+
     suspend fun chmod(path: String, mode: Int): Unit = throw UnsupportedOperationException()
     suspend fun chown(path: String, uid: Int, gid: Int): Unit = throw UnsupportedOperationException()
     /** Extra facts for the properties sheet, e.g. SELinux context. */

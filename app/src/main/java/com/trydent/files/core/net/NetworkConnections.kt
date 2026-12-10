@@ -112,21 +112,28 @@ class NetworkConnections(context: Context, private val fss: FileSystems, private
         try { return fs.list("/").map { it.name } } finally { fs.close() }
     }
 
-    private fun temp(c: NetConnection, entered: NetSecrets?): NetFileSystem {
+    /** Tests only the second address of [draft], as its own server; SFTP still checks the key stored for the main address. */
+    suspend fun testAlt(draft: NetConnection, entered: NetSecrets?): NetTestResult {
+        val alt = draft.copy(host = draft.altHost.trim(), altHost = "")
+        val fs = temp(alt, entered, keyHost = draft.host)
+        try { return fs.test() } finally { fs.close() }
+    }
+
+    private fun temp(c: NetConnection, entered: NetSecrets?, keyHost: String = c.host): NetFileSystem {
         val stored = secrets.get(c.id)
         val merged = NetSecrets(
             password = entered?.password ?: stored?.password,
             privateKey = entered?.privateKey ?: stored?.privateKey,
             passphrase = entered?.passphrase ?: stored?.passphrase,
         )
-        return makeWith(c) { merged }
+        return makeWith(c, keyHost) { merged }
     }
 
     private fun make(c: NetConnection): NetFileSystem = makeWith(c) { secrets.get(c.id) }
 
-    private fun makeWith(c: NetConnection, s: () -> NetSecrets?): NetFileSystem = when (c.type) {
+    private fun makeWith(c: NetConnection, keyHost: String = c.host, s: () -> NetSecrets?): NetFileSystem = when (c.type) {
         NetType.Smb -> SmbFileSystem(c, s)
-        NetType.Sftp -> SftpFileSystem(c, s, hostKeys)
+        NetType.Sftp -> SftpFileSystem(c, s, hostKeys, keyHost)
         NetType.WebDav -> WebDavFileSystem(c, s)
         NetType.Ftp -> FtpFileSystem(c, s)
     }

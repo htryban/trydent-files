@@ -110,6 +110,8 @@ class Updater(
     /** Downloads, verifies and installs the offered version. */
     fun install() {
         val offer = _state.value.offer ?: return
+        // Installing restarts the app and would cut a running transfer off.
+        if (ops.running.value) { ops.message("Finish or cancel the transfer first, then update"); return }
         // Checked and marked busy before the coroutine starts, so a double tap (or a resume racing a tap)
         // can't start a second download and install session for the same APK.
         if (_state.value.install.busy || work?.isActive == true) return

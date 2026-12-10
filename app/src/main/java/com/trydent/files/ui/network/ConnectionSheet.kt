@@ -59,6 +59,8 @@ import com.trydent.files.core.net.FtpTls
 import com.trydent.files.core.net.HostKeyProblem
 import com.trydent.files.core.net.NetConnection
 import com.trydent.files.core.net.NetSecrets
+import com.trydent.files.core.net.NetTestResult
+import com.trydent.files.core.vfs.FsException
 import com.trydent.files.core.net.NetType
 import com.trydent.files.core.net.SftpAuth
 import com.trydent.files.core.net.webdav.DavUrl
@@ -127,6 +129,7 @@ fun ConnectionSheet(
     var type by remember { mutableStateOf(initial?.type ?: prefill?.type ?: NetType.Smb) }
     var name by remember { mutableStateOf(initial?.name ?: prefill?.name.orEmpty()) }
     var host by remember { mutableStateOf(initial?.host ?: prefill?.host.orEmpty()) }
+    var altHost by remember { mutableStateOf(initial?.altHost.orEmpty()) }
     var port by remember { mutableStateOf((initial?.port ?: prefill?.port ?: type.defaultPort).toString()) }
     var portEdited by remember { mutableStateOf(initial != null || prefill != null) }
     var share by remember { mutableStateOf(initial?.share.orEmpty()) }
@@ -200,6 +203,7 @@ fun ConnectionSheet(
         basePath = dav?.basePath.orEmpty(),
         tls = if (type == NetType.Ftp) tls else FtpTls.None,
         pinnedCert = if (usesCert) pinned else null,
+        altHost = altHost.trim(),
         share = if (type == NetType.Smb) share.trim().trim('/').ifEmpty { null } else null,
         startPath = startPath.trim(),
         username = if (type == NetType.Smb && guest) "" else user.trim(),
@@ -239,7 +243,24 @@ fun ConnectionSheet(
         test = TestState.Running
         scope.launch {
             try {
-                val r = c.network.test(draft(), entered())
+                val d = draft()
+                val main = runCatching { c.network.test(d.copy(altHost = ""), entered()) }
+                // A key or certificate to vet on the main address goes to its own dialog.
+                main.exceptionOrNull()?.let { if (it is HostKeyProblem || it is CertProblem || d.altHost.isEmpty()) throw it }
+                val alt = if (d.altHost.isEmpty()) null else runCatching { c.network.testAlt(d, entered()) }
+                val r = when {
+                    alt == null -> main.getOrThrow()
+                    main.isSuccess && alt.isSuccess -> main.getOrThrow().let {
+                        NetTestResult("${it.summary}. The Tailscale address works too", it.homeDir)
+                    }
+                    main.isSuccess -> main.getOrThrow().let {
+                        throw FsException("${d.host} works, but the Tailscale address ${d.altHost} doesn't: ${alt.exceptionOrNull()?.message}")
+                    }
+                    alt.isSuccess -> alt.getOrThrow().let {
+                        NetTestResult("The Tailscale address works; ${d.host} didn't (${main.exceptionOrNull()?.message})", it.homeDir)
+                    }
+                    else -> throw FsException("Neither address worked. ${d.host}: ${main.exceptionOrNull()?.message}. ${d.altHost}: ${alt.exceptionOrNull()?.message}")
+                }
                 if ((type == NetType.Sftp || type == NetType.Ftp) && startPath.isBlank() && r.homeDir != null && r.homeDir != "/") startPath = r.homeDir
                 test = TestState.Ok(r.summary)
                 if (thenSave) doSave()
@@ -314,7 +335,8 @@ fun ConnectionSheet(
                 )
             } else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Field(
-                    host, { host = it; pinned = null; test = null }, "Host or IP address", Modifier.weight(1f),
+                    // Addresses never hold spaces; some keyboards add one after a period ("100. 124...").
+                    host, { host = it.filterNot(Char::isWhitespace); pinned = null; test = null }, "Host or IP address", Modifier.weight(1f),
                     error = hostError, keyboard = KeyboardType.Uri,
                 )
                 Field(
@@ -322,6 +344,17 @@ fun ConnectionSheet(
                     error = portError, keyboard = KeyboardType.Number,
                 )
             }
+
+            Field(
+                altHost, { altHost = it.filterNot(Char::isWhitespace); test = null }, "Tailscale address",
+                placeholder = "Optional",
+                keyboard = KeyboardType.Uri,
+            )
+            Text(
+                "Used when ${(dav?.host ?: host.trim()).ifBlank { "the host" }} can't be reached, e.g. 100.101.102.103 or nas.tail1234.ts.net",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             if (type == NetType.Ftp) {
                 Text("Encryption", style = MaterialTheme.typography.labelLarge)
@@ -545,7 +578,7 @@ private fun Field(
         placeholder = placeholder?.let { { Text(it) } },
         isError = error,
         singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = keyboard != KeyboardType.Uri),
         visualTransformation = transformation,
         trailingIcon = trailing,
         modifier = modifier.then(if (modifier == Modifier) Modifier.fillMaxWidth() else Modifier),

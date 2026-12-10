@@ -10,6 +10,7 @@ import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.protocol.commons.EnumWithValue
 import com.hierynomus.protocol.transport.TransportException
 import com.hierynomus.smbj.SMBClient
+import com.hierynomus.smbj.common.SMBRuntimeException
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.connection.Connection
@@ -26,6 +27,7 @@ import com.trydent.files.BuildConfig
 import com.trydent.files.core.net.NetConnection
 import com.trydent.files.core.net.NetFileSystem
 import com.trydent.files.core.net.NetProblem
+import com.trydent.files.core.net.NetRoutes
 import com.trydent.files.core.net.NetSecrets
 import com.trydent.files.core.net.NetTestResult
 import com.trydent.files.core.net.Providers
@@ -85,16 +87,26 @@ class SmbFileSystem(
     private fun connect(): Session {
         Providers.install()
         reset()
-        reachable()
+        return NetRoutes.connecting(connection) { host -> connectTo(host) }
+    }
+
+    private fun connectTo(host: String): Session {
+        reset()
+        reachable(host)
         val c = SMBClient(
             SmbConfig.builder()
+                // Requests time out after 30 s. No socket timeout: smbj's reader thread stops for good on
+                // any read error, so a socket timeout killed every connection left idle for 30 s and the
+                // next request then waited out its own 30 s before reconnecting.
                 .withTimeout(30, TimeUnit.SECONDS)
-                .withSoTimeout(30, TimeUnit.SECONDS)
+                // smbj caches folder listings under directory leases (on by default). The server only
+                // breaks those for changes made over SMB, so files changed on the NAS itself never showed.
+                .withDirectoryLeasingEnabled(false)
                 .withMultiProtocolNegotiate(true)
                 .build(),
         )
         try {
-            val cn = c.connect(connection.host, connection.port)
+            val cn = c.connect(host, connection.port)
             val sec = secrets()
             val ctx = when {
                 connection.guest -> AuthenticationContext.guest()
@@ -112,8 +124,8 @@ class SmbFileSystem(
     }
 
     /** A quick TCP check, so an unreachable host fails in 8 s with a clear message. */
-    private fun reachable() {
-        Socket().use { it.connect(InetSocketAddress(connection.host, connection.port), CONNECT_TIMEOUT) }
+    private fun reachable(host: String) {
+        Socket().use { it.connect(InetSocketAddress(host, connection.port), CONNECT_TIMEOUT) }
     }
 
     private fun reset() = synchronized(lock) {
@@ -138,6 +150,8 @@ class SmbFileSystem(
         is SMBApiException -> e.status in DROPPED
         is TransportException, is SocketException, is EOFException -> true
         is IOException -> e !is SMBApiException
+        // smbj's own "DiskShare has already been closed": the tree or session went away under us.
+        is SMBRuntimeException -> e.cause is TransportException || e.message?.contains("closed", ignoreCase = true) == true
         else -> e.cause is TransportException
     }
 
@@ -156,9 +170,9 @@ class SmbFileSystem(
             else -> FsException(e.message ?: "The server refused (${e.status})", e)
         }
         is ConnectException, is NoRouteToHostException, is UnknownHostException, is SocketTimeoutException ->
-            NetProblem(connection.id, "Can't reach ${connection.host}", e)
+            NetProblem(connection.id, "Can't reach ${NetRoutes.current(connection)}", e)
         is TransportException, is SocketException, is EOFException ->
-            NetProblem(connection.id, "Lost the connection to ${connection.host}", e)
+            NetProblem(connection.id, "Lost the connection to ${NetRoutes.current(connection)}", e)
         else -> e.cause?.takeIf { it !== e && (it is TransportException || it is SMBApiException) }?.let(::map)
             ?: FsException(e.message ?: e.javaClass.simpleName, e)
     }
@@ -271,14 +285,17 @@ class SmbFileSystem(
 
     override suspend fun exists(path: String): Boolean = io {
         val t = target(path)
-        if (t.share == null || t.rel.isEmpty()) return@io true
+        if (t.share == null) return@io true
+        // A top-level name is a share: it exists only if the server has one by that name. (This said yes to
+        // anything, so a backup could be pointed at "/<name>", a folder that can never be made.)
+        if (t.rel.isEmpty()) return@io fixedShare != null || shareNames().any { it.equals(t.share, ignoreCase = true) }
         val s = diskShare(t.share)
         s.fileExists(t.rel) || s.folderExists(t.rel)
     }
 
     override suspend fun details(path: String): Map<String, String> = io {
         buildMap {
-            put("Server", "${connection.host}:${connection.port}")
+            put("Server", "${NetRoutes.current(connection)}:${connection.port}")
             target(path).share?.let { put("Share", it) }
             conn?.negotiatedProtocol?.dialect?.let { put("SMB version", it.toString().removePrefix("SMB_").replace('_', '.')) }
         }
@@ -332,11 +349,29 @@ class SmbFileSystem(
         }
     }
 
+    override suspend fun setModified(path: String, millis: Long): Boolean = io {
+        val t = target(path)
+        if (t.share == null || t.rel.isEmpty()) return@io false
+        val share = diskShare(t.share)
+        val f = share.openFile(
+            t.rel, EnumSet.of(AccessMask.FILE_WRITE_ATTRIBUTES), null, SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null,
+        )
+        try {
+            val dont = com.hierynomus.msfscc.fileinformation.FileBasicInformation.DONT_SET
+            f.setFileInformation(
+                com.hierynomus.msfscc.fileinformation.FileBasicInformation(
+                    dont, dont, com.hierynomus.msdtyp.FileTime.ofEpochMillis(millis), dont, 0L,
+                ),
+            )
+            true
+        } finally { runCatching { f.close() } }
+    }
+
     // ---- changing ----
 
     override suspend fun mkdir(path: String) = io {
         val t = target(path)
-        if (t.rel.isEmpty()) throw FsException("Shares are made on the server")
+        if (t.rel.isEmpty()) throw FsException("“${t.share}” would be a share, and shares are made on the server: pick a folder inside one of its shares")
         diskShare(needShare(t)).mkdir(t.rel)
     }
 

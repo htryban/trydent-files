@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -88,6 +89,7 @@ import com.trydent.files.core.root.RootState
 import com.trydent.files.ui.modzip.rememberDeviceRooted
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
@@ -100,6 +102,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import com.trydent.files.core.storage.Category
 import com.trydent.files.core.storage.CategoryRef
+import com.trydent.files.core.storage.PanePair
+import com.trydent.files.ui.panes.PairNameDialog
 import com.trydent.files.core.storage.CategorySource
 import com.trydent.files.core.storage.CategoryStats
 import com.trydent.files.core.storage.CustomCategory
@@ -153,7 +157,7 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
         viewModelScope.launch {
             var hidden = c.settings.settings.value.showHidden
             var excluded = c.settings.settings.value.searchExcluded
-            c.settings.settings.map { s -> Triple(s.categories.map { it.source }, s.showHidden, s.searchExcluded) }
+            c.settings.settings.map { s -> Triple(s.categories.mapNotNull { it.source }, s.showHidden, s.searchExcluded) }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect { (sources, showHidden, ex) ->
@@ -168,7 +172,7 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
         // Root is asked for as the app starts: categories with root folders count again once it's there.
         viewModelScope.launch {
             c.root.state.map { it is RootState.Granted }.distinctUntilChanged().drop(1).collect {
-                if (c.storage.hasAllFilesAccess) loadStats(c.settings.settings.value.categories.map { it.source }.filter { s -> s.needsRoot })
+                if (c.storage.hasAllFilesAccess) loadStats(c.settings.settings.value.categories.mapNotNull { it.source }.filter { s -> s.needsRoot })
             }
         }
     }
@@ -177,7 +181,7 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
         viewModelScope.launch {
             val access = c.storage.hasAllFilesAccess
             _state.update { it.copy(hasAccess = access, volumes = c.storage.volumes()) }
-            if (access) loadStats(c.settings.settings.value.categories.map { it.source })
+            if (access) loadStats(c.settings.settings.value.categories.mapNotNull { it.source })
         }
     }
 
@@ -227,9 +231,11 @@ fun HomeScreen() {
             order.addAll(shownKeys)
         }
     }
-    val allCategories = remember(settings.customCategories) {
-        (Category.entries.map(CategoryRef::Builtin) + settings.customCategories.map(CategoryRef::Custom)).associateBy { it.key }
+    val allCategories = remember(settings.customCategories, settings.panePairs) {
+        (Category.entries.map(CategoryRef::Builtin) + settings.customCategories.map(CategoryRef::Custom) +
+            settings.panePairs.map(CategoryRef::Panes)).associateBy { it.key }
     }
+    var renamingPair by remember { mutableStateOf<PanePair?>(null) }
     var editing by rememberSaveable { mutableStateOf(false) }
     var choosing by rememberSaveable { mutableStateOf(false) }
     var editorOpen by remember { mutableStateOf(false) }
@@ -274,6 +280,8 @@ fun HomeScreen() {
         topBar = {
             LargeTopAppBar(
                 title = { Text("Files") },
+                // The update pill sits in the empty row above the title.
+                actions = { TransferPill(); com.trydent.files.ui.update.UpdatePill() },
                 scrollBehavior = scroll,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
@@ -306,7 +314,6 @@ fun HomeScreen() {
                 item(key = "top") {
                     Column {
                         SearchPill(onClick = { nav.search(SearchOrigin()) })
-                        com.trydent.files.ui.update.UpdateBanner()
                         if (!state.hasAccess) AccessCard(onAllow = requestAccess)
                         val primary = state.volumes.firstOrNull { it.primary }
                         // Loading: the same card, empty, with a spinner, so nothing below moves when it fills in.
@@ -315,6 +322,7 @@ fun HomeScreen() {
                             primary, chartStyle, breakdown,
                             loading = primary == null || chartLoading,
                             onClick = { primary?.let { nav.browse(it.location) } },
+                            onBreakdown = { nav.push(Route.StorageMap) },
                         )
                         if (!settings.rootCardHidden || root is RootState.Granted) RootCard(
                             state = root,
@@ -353,14 +361,19 @@ fun HomeScreen() {
                                     // A custom category is its folder, as it is on disk; several are listed first.
                                     is CategoryRef.Custom -> ref.custom.folders.singleOrNull()?.let(nav::browse)
                                         ?: nav.push(Route.CustomCategoryList(ref.custom.id))
+                                    is CategoryRef.Panes -> nav.openPair(ref.pair, c)
                                 }
                             },
                             onStartEditing = { editing = true },
                             onRemove = { ref ->
                                 order.remove(ref.key)
+                                // A pair has no other way back onto Home, so taking it off deletes it.
+                                if (ref is CategoryRef.Panes) c.settings.deletePanePair(ref.pair.id)
                                 saveOrder()
                             },
                             onEdit = { editorTarget = it; editorOpen = true },
+                            onRenamePair = { renamingPair = it },
+                            customCategories = settings.customCategories,
                             onAdd = { choosing = true },
                         )
                     }
@@ -404,7 +417,7 @@ fun HomeScreen() {
                     GroupCard {
                         val soon = { nav.selectTab(Tab.Network) }
                         driveAccounts.forEach { a ->
-                            GroupRow("Google Drive", Icons.Rounded.Cloud, Accent.Blue.tone(), subtitle = a.email,
+                            GroupRow("Google Drive", com.trydent.files.ui.components.BrandIcons.GoogleDrive, Accent.Blue.tone(), subtitle = a.email,
                                 onClick = { nav.browse(c.drive.home(a.email)) }, trailing = { Chevron() })
                         }
                         listOf(
@@ -417,7 +430,7 @@ fun HomeScreen() {
                             }
                         }
                         if (driveAccounts.isEmpty()) {
-                            GroupRow("Google Drive", Icons.Rounded.Cloud, Accent.Blue.tone(), subtitle = "Sign in with your Google account",
+                            GroupRow("Google Drive", com.trydent.files.ui.components.BrandIcons.GoogleDrive, Accent.Blue.tone(), subtitle = "Sign in with your Google account",
                                 onClick = { signInToDrive(null) }, trailing = { Pill("Sign in", Accent.Blue.tone()) })
                         }
                         netConnections.forEach { n ->
@@ -442,6 +455,16 @@ fun HomeScreen() {
                 item(key = "tools-h") { SectionHeader("Tools") }
                 item(key = "tools") {
                     GroupCard {
+                        val backupPlans by c.backups.plans.collectAsStateWithLifecycle()
+                        val backupStatus by c.backups.status.collectAsStateWithLifecycle()
+                        GroupRow(
+                            "Backups", androidx.compose.material.icons.Icons.Rounded.Backup, Accent.Green.tone(),
+                            subtitle = com.trydent.files.ui.autobackup.homeSubtitle(
+                                backupPlans, backupStatus, System.currentTimeMillis(),
+                                android.text.format.DateFormat.is24HourFormat(context),
+                            ),
+                            onClick = { nav.push(Route.Backups) }, trailing = { Chevron() },
+                        )
                         GroupRow(
                             "Storage map", Icons.Rounded.Dashboard, Accent.Blue.tone(),
                             subtitle = "See what takes up space",
@@ -475,6 +498,15 @@ fun HomeScreen() {
         onDismiss = { choosing = false },
     )
     if (editorOpen) CustomCategorySheet(editorTarget, onDismiss = { editorOpen = false })
+    renamingPair?.let { pair ->
+        PairNameDialog(
+            title = "Rename pair",
+            initial = pair.name,
+            confirm = "Save",
+            onConfirm = { c.settings.savePanePair(pair.copy(name = it)); renamingPair = null },
+            onDismiss = { renamingPair = null },
+        )
+    }
 }
 
 @Composable
@@ -513,22 +545,32 @@ private fun RootShortcut(title: String, path: String, icon: ImageVector, tone: T
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun StorageHero(volume: Volume?, style: StorageCardStyle, breakdown: StorageBreakdown?, loading: Boolean, onClick: () -> Unit) {
+private fun StorageHero(
+    volume: Volume?, style: StorageCardStyle, breakdown: StorageBreakdown?, loading: Boolean,
+    onClick: () -> Unit,
+    onBreakdown: () -> Unit,
+) {
     // No volume yet: lay out the card with stand-in numbers (hidden), so it's exactly as tall as the real one.
     val v = volume ?: Volume("loading", "Internal storage", "/", true, false, 1, 1)
     val (num, unit) = Format.sizeParts(v.usedBytes)
     val scheme = MaterialTheme.colorScheme
     val numbers = if (volume == null) 0f else 1f
+    // Two places to tap: the header opens the storage itself, the numbers and chart below open the
+    // storage map (what takes the space). Each has its own ripple, clipped by the card's shape.
     Surface(
-        onClick = onClick,
-        enabled = volume != null,
         color = scheme.primaryContainer,
         contentColor = scheme.onPrimaryContainer,
         shape = MaterialTheme.shapes.extraLarge,
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
     ) {
-        Column(Modifier.padding(20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = volume != null, onClickLabel = "Open ${v.label}", onClick = onClick)
+                    .padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 IconTile(
                     Icons.Rounded.PhoneAndroid,
                     Tone(scheme.primary, scheme.onPrimary),
@@ -544,7 +586,12 @@ private fun StorageHero(volume: Volume?, style: StorageCardStyle, breakdown: Sto
                 }
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)
             }
-            Spacer(Modifier.height(20.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = volume != null, onClickLabel = "Open storage map", onClick = onBreakdown)
+                    .padding(start = 20.dp, top = 10.dp, end = 20.dp, bottom = 20.dp),
+            ) {
             Row(Modifier.alpha(numbers), verticalAlignment = Alignment.Bottom) {
                 Text(num, style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.SemiBold)
                 Text(" $unit used", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 8.dp))
@@ -604,6 +651,7 @@ private fun StorageHero(volume: Volume?, style: StorageCardStyle, breakdown: Sto
             }
             }
             if (loading) LoadingIndicator(Modifier.align(Alignment.Center))
+            }
             }
         }
     }

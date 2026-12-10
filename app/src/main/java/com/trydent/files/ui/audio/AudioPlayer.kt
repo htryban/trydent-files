@@ -94,6 +94,13 @@ import com.trydent.files.core.audio.AudioController
 import com.trydent.files.core.vfs.FsLocation
 import com.trydent.files.ui.browser.shareItems
 import com.trydent.files.ui.components.AppBottomSheet
+import com.trydent.files.ui.viewer.InfoPanel
+import com.trydent.files.ui.viewer.detectLockedVerticalSwipe
+import com.trydent.files.ui.viewer.rememberInfoPanelState
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.derivedStateOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -102,7 +109,7 @@ private val SpeedChoices = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 
 private fun speedLabel(s: Float) = (if (s % 1f == 0f) s.toInt().toString() else s.toString().trimEnd('0')) + "x"
 
-private fun clock(ms: Long): String {
+internal fun clock(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
@@ -145,6 +152,8 @@ private fun AudioPlayerScreen(a: AudioController, closing: Boolean, onShowInFold
     // How far a swipe down has pulled the player.
     var pull by remember { mutableFloatStateOf(0f) }
     var queueOpen by remember { mutableStateOf(false) }
+    val panel = rememberInfoPanelState()
+    val panelOpen by remember { derivedStateOf { panel.isOpen } }
 
     PredictiveBackHandler(enabled = !closing) { events ->
         try {
@@ -155,12 +164,15 @@ private fun AudioPlayerScreen(a: AudioController, closing: Boolean, onShowInFold
         }
     }
 
+    BackHandler(enabled = panelOpen && !closing) { panel.close() }
+
     val item = a.current
+    Box(Modifier.fillMaxSize()) {
     Surface(
         Modifier
             .fillMaxSize()
             .graphicsLayer {
-                translationY = pull
+                translationY = pull - panel.lift
                 val s = 1f - 0.1f * backProgress
                 scaleX = s
                 scaleY = s
@@ -169,18 +181,27 @@ private fun AudioPlayerScreen(a: AudioController, closing: Boolean, onShowInFold
                     clip = true
                 }
             }
+            // Down minimizes the player, up opens the info panel.
             .pointerInput(Unit) {
                 val close = 120.dp.toPx()
-                detectVerticalDragGestures(
-                    onDragEnd = {
-                        if (pull > close) a.expanded = false
-                        else scope.launch { androidx.compose.animation.core.animate(pull, 0f) { v, _ -> pull = v } }
+                var panelMode = false
+                val springBack = {
+                    scope.launch { animate(pull, 0f, 0f, spring(dampingRatio = 0.85f, stiffness = 380f)) { v, _ -> pull = v } }
+                    Unit
+                }
+                detectLockedVerticalSwipe(
+                    canStart = { true },
+                    onStart = { dy ->
+                        panelMode = panel.isOpen || dy < 0f
+                        if (panelMode) panel.dragStart()
                     },
-                    onDragCancel = { pull = 0f },
-                    onVerticalDrag = { change, dy ->
-                        change.consume()
-                        pull = (pull + dy).coerceAtLeast(0f)
+                    onDrag = { dy -> if (panelMode) panel.dragBy(-dy) else pull = (pull + dy).coerceAtLeast(0f) },
+                    onEnd = { vy ->
+                        if (panelMode) panel.settle(-vy)
+                        else if (pull > close || vy > 1500f) a.expanded = false
+                        else springBack()
                     },
+                    onCancel = { if (panelMode) panel.settle(0f) else springBack() },
                 )
             },
         color = MaterialTheme.colorScheme.surface,
@@ -226,6 +247,9 @@ private fun AudioPlayerScreen(a: AudioController, closing: Boolean, onShowInFold
                 }
             }
         }
+    }
+
+    InfoPanel(panel) { AudioInfoContent(a, onShowInFolder = item?.location?.takeIf { it.parent != null }?.let { { panel.close(); onShowInFolder(it) } }) }
     }
 
     if (queueOpen) QueueSheet(a, onDismiss = { queueOpen = false })

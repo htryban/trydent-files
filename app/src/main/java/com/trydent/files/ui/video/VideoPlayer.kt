@@ -66,6 +66,13 @@ import com.trydent.files.LocalAppContainer
 import com.trydent.files.core.vfs.FsLocation
 import com.trydent.files.ui.browser.openItem
 import com.trydent.files.ui.browser.shareItems
+import com.trydent.files.ui.viewer.InfoPanel
+import com.trydent.files.ui.viewer.detectLockedVerticalSwipe
+import com.trydent.files.ui.viewer.rememberInfoPanelState
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.draw.drawBehind
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -101,7 +108,7 @@ private fun clampPan(pan: Offset, zoom: Float, w: Float, h: Float, aspect: Float
     return Offset(pan.x.coerceIn(-mx, mx), pan.y.coerceIn(-my, my))
 }
 
-private enum class Sheet { None, Speed, Audio, Subtitles, Info }
+private enum class Sheet { None, Speed, Audio, Subtitles }
 
 internal enum class Level { Brightness, Volume }
 
@@ -128,6 +135,11 @@ private fun VideoScreen(player: ExoPlayer, onShowInFolder: (FsLocation) -> Unit)
     var menu by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf(Sheet.None) }
     var scrubbing by remember { mutableStateOf(false) }
+    val panel = rememberInfoPanelState()
+    val panelOpen by remember { derivedStateOf { panel.isOpen } }
+    // How far the video is pulled down to close, in pixels, and as a fraction of the height.
+    var dragY by remember { mutableFloatStateOf(0f) }
+    var pulled by remember { mutableFloatStateOf(0f) }
     // Where double taps have taken the video in this run of taps: -1 left, +1 right.
     var seekDir by remember { mutableIntStateOf(0) }
     var seekTotal by remember { mutableIntStateOf(0) }
@@ -187,11 +199,11 @@ private fun VideoScreen(player: ExoPlayer, onShowInFolder: (FsLocation) -> Unit)
         }
     }
     LaunchedEffect(inPip) {
-        if (inPip) { menu = false; sheet = Sheet.None; zoom = 1f; pan = Offset.Zero }
+        if (inPip) { menu = false; sheet = Sheet.None; zoom = 1f; pan = Offset.Zero; panel.close() }
     }
     LaunchedEffect(v.index) { zoom = 1f; pan = Offset.Zero }
 
-    BackHandler(enabled = !inPip) { v.close() }
+    BackHandler(enabled = !inPip) { if (panel.isOpen) panel.close() else v.close() }
 
     // A wide landscape video on a narrow portrait window (a phone, a folded one) turns the screen.
     val narrowPortrait by rememberUpdatedState(config.screenWidthDp < 600 && config.screenHeightDp > config.screenWidthDp)
@@ -242,7 +254,9 @@ private fun VideoScreen(player: ExoPlayer, onShowInFolder: (FsLocation) -> Unit)
     // Taps: one shows or hides the controls, quick taps on the left or right third skip 10 s each.
     var lastTap by remember { mutableLongStateOf(0L) }
     var pendingToggle by remember { mutableStateOf<Job?>(null) }
-    val tap: (Float, Float) -> Unit = { x, width ->
+    val tap: (Float, Float) -> Unit = tap@{ x, width ->
+        // A tap on the video while the info panel is up closes the panel.
+        if (panel.isOpen) { panel.close(); return@tap }
         val now = SystemClock.uptimeMillis()
         val quick = now - lastTap < 350
         lastTap = now
@@ -270,7 +284,7 @@ private fun VideoScreen(player: ExoPlayer, onShowInFolder: (FsLocation) -> Unit)
     Box(
         Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .drawBehind { drawRect(Color.Black.copy(alpha = (1f - pulled * 1.6f).coerceIn(0f, 1f))) }
             // Pinch zooms around the fingers. It sits above the controls and runs first, so a pinch
             // that starts on a button zooms instead of pressing it.
             .pointerInput(inPip) {
@@ -303,10 +317,11 @@ private fun VideoScreen(player: ExoPlayer, onShowInFolder: (FsLocation) -> Unit)
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = zoom
-                    scaleY = zoom
+                    val away = 1f - 0.15f * pulled.coerceIn(0f, 1f)
+                    scaleX = zoom * away
+                    scaleY = zoom * away
                     translationX = pan.x
-                    translationY = pan.y
+                    translationY = pan.y + dragY - panel.lift
                 },
             surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
             contentScale = if (fill) ContentScale.Crop else ContentScale.Fit,
@@ -321,24 +336,74 @@ private fun VideoScreen(player: ExoPlayer, onShowInFolder: (FsLocation) -> Unit)
                 .fillMaxSize()
                 .pointerInput(Unit) { detectTapGestures(onTap = { tap(it.x, size.width.toFloat()) }) }
                 .pointerInput(swipeControls) {
-                    if (!swipeControls) return@pointerInput
                     var start = 0f
                     var travelled = 0f
-                    var kind = Level.Volume
-                    detectVerticalDragGestures(
-                        onDragStart = { at ->
-                            kind = if (at.x < size.width / 2f) Level.Brightness else Level.Volume
-                            start = if (kind == Level.Brightness) currentBrightness(context, activity) else currentVolume(context)
-                            travelled = 0f
+                    // null: the swipe closes the player or opens the info panel.
+                    var kind: Level? = null
+                    var panelMode = false
+                    val springBack = {
+                        scope.launch {
+                            animate(dragY, 0f, 0f, spring(dampingRatio = 0.85f, stiffness = 380f)) { x, _ ->
+                                dragY = x
+                                pulled = x / size.height
+                            }
+                        }
+                        Unit
+                    }
+                    detectLockedVerticalSwipe(
+                        canStart = { at ->
+                            // Not while zoomed in (one finger pans then) or while the seek bar is in use.
+                            kind = when {
+                                !swipeControls -> null
+                                at.x < size.width / 3f -> Level.Brightness
+                                at.x > size.width * 2f / 3f -> Level.Volume
+                                else -> null
+                            }
+                            !pinching && !scrubbing && (kind != null || zoom <= 1.01f)
                         },
-                        onVerticalDrag = { change, dy ->
-                            change.consume()
-                            travelled -= dy
-                            val next = (start + travelled / (size.height * 0.75f)).coerceIn(0f, 1f)
-                            if (kind == Level.Brightness) setBrightness(activity, next) else setVolume(context, next)
-                            level = kind
-                            levelValue = next
-                            levelStamp++
+                        onStart = { dy ->
+                            val k = kind
+                            if (k != null) {
+                                start = if (k == Level.Brightness) currentBrightness(context, activity) else currentVolume(context)
+                                travelled = 0f
+                            } else {
+                                panelMode = panel.isOpen || dy < 0f
+                                if (panelMode) panel.dragStart()
+                            }
+                        },
+                        onDrag = { dy ->
+                            val k = kind
+                            if (k != null) {
+                                travelled -= dy
+                                val next = (start + travelled / (size.height * 0.75f)).coerceIn(0f, 1f)
+                                if (k == Level.Brightness) setBrightness(activity, next) else setVolume(context, next)
+                                level = k
+                                levelValue = next
+                                levelStamp++
+                            } else if (panelMode) {
+                                panel.dragBy(-dy)
+                            } else {
+                                dragY = (dragY + dy).coerceAtLeast(0f)
+                                pulled = dragY / size.height
+                            }
+                        },
+                        onEnd = { vy ->
+                            if (kind != null) return@detectLockedVerticalSwipe
+                            if (panelMode) panel.settle(-vy)
+                            else if (dragY > size.height * 0.1f || vy > 1500f) {
+                                val h = size.height.toFloat()
+                                scope.launch {
+                                    animate(dragY, h * 1.1f, vy, spring(dampingRatio = 1f, stiffness = 600f)) { x, _ ->
+                                        dragY = x
+                                        pulled = (x / h).coerceAtMost(1f)
+                                    }
+                                    v.close()
+                                }
+                            } else springBack()
+                        },
+                        onCancel = {
+                            if (kind != null) return@detectLockedVerticalSwipe
+                            if (panelMode) panel.settle(0f) else springBack()
                         },
                     )
                 }
@@ -377,6 +442,8 @@ private fun VideoScreen(player: ExoPlayer, onShowInFolder: (FsLocation) -> Unit)
 
         if (v.buffering && v.error == null && !controls) BufferingSpinner()
 
+        InfoPanel(panel) { item?.let { VideoInfoContent(it, player) } }
+
         v.resumedAt?.let { at ->
             ResumedNotice(at, lifted = controls, onStartOver = v::startOver)
         }
@@ -390,7 +457,7 @@ private fun VideoScreen(player: ExoPlayer, onShowInFolder: (FsLocation) -> Unit)
             )
         }
 
-        AnimatedVisibility(controls, Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(controls && !panelOpen, Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
             VideoControls(
                 title = item?.name.orEmpty(),
                 playing = v.playing,
@@ -433,7 +500,7 @@ private fun VideoScreen(player: ExoPlayer, onShowInFolder: (FsLocation) -> Unit)
                 onShowInFolder = { menu = false; item?.location?.let(onShowInFolder) },
                 onShare = { menu = false; item?.let { scope.launch { shareItems(context, c, listOf(it)) } } },
                 onOpenWith = { menu = false; item?.let { scope.launch { openItem(context, c, it, chooser = true) } } },
-                onInfo = { menu = false; sheet = Sheet.Info },
+                onInfo = { menu = false; panel.open() },
             )
         }
     }
@@ -449,7 +516,6 @@ private fun VideoScreen(player: ExoPlayer, onShowInFolder: (FsLocation) -> Unit)
             title = "Subtitles", type = androidx.media3.common.C.TRACK_TYPE_TEXT, tracks = v.tracks, allowOff = true,
             onPick = v::selectTrack, onDismiss = { sheet = Sheet.None },
         )
-        Sheet.Info -> item?.let { VideoInfoSheet(it, player, onDismiss = { sheet = Sheet.None }) }
     }
 }
 

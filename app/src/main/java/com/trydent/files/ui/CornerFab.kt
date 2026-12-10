@@ -23,12 +23,25 @@ class CornerFabHost {
 
 val LocalCornerFabHost = staticCompositionLocalOf<CornerFabHost?> { null }
 
-/** The host for a screen that owns the corner (top of the pane whose edge touches the rail), else null. */
+/** The host for a screen that owns the corner (top of the active pane, on a rail), else null. */
 val LocalCornerFab = compositionLocalOf<CornerFabHost?> { null }
 
-/** Gives [content] the corner when [owns]: its pane touches the rail and the screen is on top. */
+/**
+ * True for a screen that shares the corner's one button with others (the Browse panes) but doesn't own it
+ * now: it shows no button of its own, so there is only ever one, and it acts on the active pane.
+ */
+val LocalFabElsewhere = compositionLocalOf { false }
+
+/**
+ * Gives [content] the corner when [owns]: its pane is the active one and the screen is on top. With
+ * [shared], a screen that doesn't own it shows no button at all (rather than one of its own in its pane).
+ */
 @Composable
-fun CornerFabScope(owns: Boolean, content: @Composable () -> Unit) {
+fun CornerFabScope(owns: Boolean, shared: Boolean = false, content: @Composable () -> Unit) {
     val host = LocalCornerFabHost.current
-    CompositionLocalProvider(LocalCornerFab provides if (owns) host else null, content = content)
+    CompositionLocalProvider(
+        LocalCornerFab provides if (owns) host else null,
+        LocalFabElsewhere provides (shared && host != null && !owns),
+        content = content,
+    )
 }

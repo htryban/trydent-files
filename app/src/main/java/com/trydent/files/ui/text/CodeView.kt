@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mikepenz.markdown.m3.Markdown
@@ -405,7 +406,8 @@ fun LinesView(
 
 /** Markdown rendered: headings, lists, tables, code, links. [onLink] gets every link tapped. */
 @Composable
-fun MarkdownPreview(text: String, scroll: ScrollState, onLink: (String) -> Unit, modifier: Modifier = Modifier) {
+/** [bottom]: room below the text; the viewer's default clears its floating buttons. */
+fun MarkdownPreview(text: String, scroll: ScrollState, onLink: (String) -> Unit, modifier: Modifier = Modifier, bottom: Dp = 96.dp) {
     val handler = remember(onLink) {
         object : UriHandler {
             override fun openUri(uri: String) = onLink(uri)
@@ -424,7 +426,7 @@ fun MarkdownPreview(text: String, scroll: ScrollState, onLink: (String) -> Unit,
                 h5 = type.titleSmall,
                 h6 = type.labelLarge,
             ),
-            modifier = modifier.verticalScroll(scroll).padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 96.dp),
+            modifier = modifier.verticalScroll(scroll).padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = bottom),
         )
     }
 }

@@ -14,6 +14,7 @@ import com.trydent.files.core.storage.Category
 import com.trydent.files.core.storage.CategoryLayout
 import com.trydent.files.core.storage.CategoryRef
 import com.trydent.files.core.storage.CustomCategory
+import com.trydent.files.core.storage.PanePair
 import com.trydent.files.core.vfs.FsLocation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -100,6 +101,14 @@ data class AppSettings(
     val searchExcluded: List<FsLocation> = emptyList(),
     /** Two Browse panes side by side on wide screens (unfolded). */
     val dualPane: Boolean = true,
+    /** The two panes sit one above the other instead of side by side. */
+    val paneStacked: Boolean = false,
+    /** The panes trade places: pane 1 is at the start (left, or top). */
+    val panesSwapped: Boolean = false,
+    /** Where the divider between the two panes sits: the start pane's share of the room. */
+    val paneSplit: Float = 0.5f,
+    /** Pairs of panes saved as tiles on Home. */
+    val panePairs: List<PanePair> = emptyList(),
     /** Where the app opens, instead of Home (any file system). */
     val startFolder: FsLocation? = null,
     /** A light tick under the finger when switching tabs. */
@@ -135,7 +144,7 @@ data class AppSettings(
     val updatePrereleases: Boolean = false,
 ) {
     /** What Home's Categories section shows, in order. Empty: the user hid the section. */
-    val categories: List<CategoryRef> get() = CategoryLayout.shown(categoryOrder, customCategories)
+    val categories: List<CategoryRef> get() = CategoryLayout.shown(categoryOrder, customCategories, panePairs)
 }
 
 private val Context.dataStore by preferencesDataStore("settings")
@@ -163,6 +172,10 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val recentSearches = stringPreferencesKey("recent_searches")
         val searchExcluded = stringSetPreferencesKey("search_excluded")
         val dualPane = booleanPreferencesKey("dual_pane")
+        val paneStacked = booleanPreferencesKey("pane_stacked")
+        val panesSwapped = booleanPreferencesKey("panes_swapped")
+        val paneSplit = androidx.datastore.preferences.core.floatPreferencesKey("pane_split")
+        val panePairs = stringPreferencesKey("pane_pairs")
         val startFolder = stringPreferencesKey("start_folder")
         val navHaptics = booleanPreferencesKey("nav_haptics")
         val builtInViewer = booleanPreferencesKey("builtin_viewer")
@@ -182,6 +195,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val customListSerializer = ListSerializer(CustomCategory.serializer())
+    private val pairListSerializer = ListSerializer(PanePair.serializer())
     private val defaultAppsSerializer = MapSerializer(String.serializer(), OpenChoice.serializer())
 
     private fun Preferences.defaultApps(): Map<String, OpenChoice> =
@@ -192,6 +206,9 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
 
     private fun Preferences.customCategories(): List<CustomCategory> =
         this[K.customCategories]?.let { runCatching { json.decodeFromString(customListSerializer, it) }.getOrNull() }.orEmpty()
+
+    private fun Preferences.panePairs(): List<PanePair> =
+        this[K.panePairs]?.let { runCatching { json.decodeFromString(pairListSerializer, it) }.getOrNull() }.orEmpty()
 
     val settings: StateFlow<AppSettings> = store.data.map { p -> p.toSettings() }
         .stateIn(scope, SharingStarted.Eagerly, AppSettings())
@@ -223,6 +240,10 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         searchExcluded = this[K.searchExcluded].orEmpty().mapNotNull(SearchExclusions::decode)
             .sortedWith(compareBy({ it.path.lowercase() }, { it.fsId })),
         dualPane = this[K.dualPane] ?: true,
+        paneStacked = this[K.paneStacked] ?: false,
+        panesSwapped = this[K.panesSwapped] ?: false,
+        paneSplit = (this[K.paneSplit] ?: 0.5f).coerceIn(0.3f, 0.7f),
+        panePairs = panePairs(),
         startFolder = this[K.startFolder]?.let(SearchExclusions::decode),
         navHaptics = this[K.navHaptics] ?: true,
         loaded = true,
@@ -273,6 +294,9 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         if (left.isEmpty()) p.remove(K.searchIndexNetwork) else p[K.searchIndexNetwork] = left
     }
     fun setDualPane(v: Boolean) = set { it[K.dualPane] = v }
+    fun setPaneStacked(v: Boolean) = set { it[K.paneStacked] = v }
+    fun setPanesSwapped(v: Boolean) = set { it[K.panesSwapped] = v }
+    fun setPaneSplit(v: Float) = set { it[K.paneSplit] = v }
     fun setNavHaptics(v: Boolean) = set { it[K.navHaptics] = v }
     fun setAutoUpdateCheck(v: Boolean) = set { it[K.autoUpdateCheck] = v }
     fun setUpdatePrereleases(v: Boolean) = set { it[K.updatePrereleases] = v }
@@ -327,6 +351,20 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         p.categoryOrder()?.let { order -> p[K.categoryOrder] = (order - CategoryRef.keyOf(id)).joinToString("\n") }
     }
 
+    /** Adds [pair] at the end of Home's categories (or replaces the pair with its id). */
+    fun savePanePair(pair: PanePair) = set { p ->
+        val list = p.panePairs()
+        val known = list.any { it.id == pair.id }
+        p[K.panePairs] = json.encodeToString(pairListSerializer, if (known) list.map { if (it.id == pair.id) pair else it } else list + pair)
+        if (!known) p[K.categoryOrder] = ((p.categoryOrder() ?: CategoryLayout.defaultKeys) + CategoryRef.pairKey(pair.id)).joinToString("\n")
+    }
+
+    fun deletePanePair(id: String) = set { p ->
+        val left = p.panePairs().filterNot { it.id == id }
+        if (left.isEmpty()) p.remove(K.panePairs) else p[K.panePairs] = json.encodeToString(pairListSerializer, left)
+        p.categoryOrder()?.let { order -> p[K.categoryOrder] = (order - CategoryRef.pairKey(id)).joinToString("\n") }
+    }
+
     /** Once: adds Logs to a Home order saved before it existed. Removing it later sticks. */
     fun offerLogsCategory() = set { p ->
         if (p[K.logsCategoryOffered] == true) return@set
@@ -336,7 +374,11 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     }
 
     /** Home shows the default categories in their usual order again. Custom ones are kept, off Home. */
-    fun resetCategories() = set { it.remove(K.categoryOrder) }
+    fun resetCategories() = set { p ->
+        // Saved pairs have no other way back onto Home, so they stay.
+        val pairs = p.panePairs().map { CategoryRef.pairKey(it.id) }
+        if (pairs.isEmpty()) p.remove(K.categoryOrder) else p[K.categoryOrder] = (CategoryLayout.defaultKeys + pairs).joinToString("\n")
+    }
 
     fun addRecentSearch(q: String) {
         val t = q.trim().replace('\n', ' ')

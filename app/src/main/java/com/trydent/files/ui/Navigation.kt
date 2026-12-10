@@ -17,10 +17,15 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.trydent.files.BuildConfig
+import com.trydent.files.AppContainer
 import com.trydent.files.TrydentApp
+import com.trydent.files.core.autobackup.BackupTemplate
 import com.trydent.files.core.search.SearchExclusions
 import com.trydent.files.core.search.SearchOrigin
 import com.trydent.files.core.storage.Category
+import com.trydent.files.core.storage.PanePair
+import com.trydent.files.ui.panes.currentPair
+import com.trydent.files.ui.panes.openPair
 import com.trydent.files.core.vfs.FsLocation
 import com.trydent.files.core.vfs.LocalFileSystem
 import kotlinx.serialization.Serializable
@@ -60,10 +65,25 @@ sealed interface Route {
     @Serializable data object AppLogs : Route
     /** The log files of one app, by package name. */
     @Serializable data class AppLogFiles(val pkg: String) : Route
+    /** Scheduled backups: the list of plans. */
+    @Serializable data object Backups : Route
+    /** Edits a backup: [planId] for an existing one, else a new one made from [template]. */
+    @Serializable data class BackupEditor(val planId: String? = null, val template: BackupTemplate? = null) : Route
+    /** The past runs of one backup. */
+    @Serializable data class BackupHistory(val planId: String) : Route
 }
 
 /** Asks the screen of [item]'s folder, in [pane], to scroll to the item and flash it. */
 class RevealRequest(val item: FsLocation, val pane: Int)
+
+/** What the divider's menu and the debug hooks ask BrowsePanes to do (it owns the layout state). */
+enum class PaneCommand { Menu, Swap }
+
+/** Where a saved pair puts the divider: [share] is the start pane's room, [swapped] which pane starts. */
+class SplitRequest(val share: Float, val swapped: Boolean)
+
+/** Which way the other pane lies from a pane, for the transfer bar's arrow. */
+enum class PaneSide { Left, Right, Above, Below }
 
 enum class Tab(val label: String, val icon: ImageVector, val selectedIcon: ImageVector, val root: Route) {
     Browse("Browse", Icons.Outlined.Folder, Icons.Rounded.Folder, Route.Home),
@@ -90,6 +110,13 @@ class NavState(
     var settingsSection by mutableStateOf<String?>(null)
     /** A query to open Settings' search with (debug hook), until Settings has. */
     var settingsQuery by mutableStateOf<String?>(null)
+    /** The panes are stacked (one above the other) and which pane is at the start: set by the layout. */
+    var stacked by mutableStateOf(false)
+    var swapped by mutableStateOf(false)
+    /** The start pane's share of the room, as the layout has it (a saved pair keeps it). */
+    var splitShare = 0.5f
+    var paneCommand by mutableStateOf<PaneCommand?>(null)
+    var splitRequest by mutableStateOf<SplitRequest?>(null)
     /** An item to scroll to and highlight once its folder's screen has listed it (see [Navigator.reveal]). */
     var pendingReveal by mutableStateOf<RevealRequest?>(null)
 
@@ -164,6 +191,17 @@ class Navigator(private val state: NavState, val pane: Int) {
     /** Where the other pane is, when it shows a folder: the target of "copy to other side". */
     val otherLocation: FsLocation?
         get() = if (!state.dual) null else (state.panes[1 - pane].lastOrNull() as? Route.Browse)?.location
+
+    /** Which way the other pane lies from this one. */
+    val otherSide: PaneSide
+        get() {
+            val atStart = (pane == 0) != state.swapped
+            return if (state.stacked) (if (atStart) PaneSide.Below else PaneSide.Above)
+            else if (atStart) PaneSide.Right else PaneSide.Left
+        }
+
+    /** Opens a saved pair of panes (see ui/panes/PanePairs.kt). */
+    fun openPair(pair: PanePair, c: AppContainer) = state.openPair(pair, c)
 
     fun focus() { if (state.tab == Tab.Browse) state.activePane = pane }
 
@@ -258,7 +296,7 @@ class Navigator(private val state: NavState, val pane: Int) {
     }
 }
 
-/** Debug hook: "tab:<Tab>", "browse:<fsId>:<path>", "text:<fsId>:<path>", "category:<Category>", "modules", "lsposed", "apks", "apk:<path>", "modzips", "modzip:<path>", "storagemap", "applogs", "applogs:<pkg>", "pdf:<fsId>:<path>", "search", "settings:<section>", "settingsearch:<query>", "updatecheck", "updatesource:<url>", "cloudsignin:<dropbox|onedrive>", "exclusions", "pane:<0|1>", "back". */
+/** Debug hook: "tab:<Tab>", "browse:<fsId>:<path>", "text:<fsId>:<path>", "category:<Category>", "modules", "lsposed", "apks", "apk:<path>", "modzips", "modzip:<path>", "storagemap", "backups", "backupnew:<Template>", "backupedit:<id>", "backuphistory:<id>", "applogs", "applogs:<pkg>", "pdf:<fsId>:<path>", "search", "settings:<section>", "settingsearch:<query>", "pill:sheet", "updatecheck", "updatesource:<url>", "cloudsignin:<dropbox|onedrive>", "exclusions", "panemenu", "panes:<swap|stacked|side>", "pairsave:<name>", "pair:<id or name>", "pane:<0|1>", "back". */
 fun Navigator.debugCommand(cmd: String, state: NavState) {
     val (verb, arg) = cmd.substringBefore(':') to cmd.substringAfter(':', "")
     when (verb) {
@@ -282,6 +320,12 @@ fun Navigator.debugCommand(cmd: String, state: NavState) {
         "modzips" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.ModuleZips) }
         "modzip" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.ModuleZipVersions(FsLocation(LocalFileSystem.ID, arg))) }
         "storagemap" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.StorageMap) }
+        "backups" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.Backups) }
+        "backupnew" -> BackupTemplate.entries.firstOrNull { it.name.equals(arg, true) }?.let {
+            if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.BackupEditor(template = it))
+        }
+        "backupedit" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.BackupEditor(planId = arg)) }
+        "backuphistory" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.BackupHistory(arg)) }
         "applogs" -> {
             if (tab != Tab.Browse) selectTab(Tab.Browse)
             push(if (arg.isEmpty()) Route.AppLogs else Route.AppLogFiles(arg))
@@ -299,9 +343,25 @@ fun Navigator.debugCommand(cmd: String, state: NavState) {
             state.tab = Tab.Settings
             state.settingsQuery = arg
         }
+        "pill" -> if (BuildConfig.DEBUG && arg == "sheet") com.trydent.files.ui.home.TransferPillDebug.openRequests++
         "updatecheck" -> if (BuildConfig.DEBUG) TrydentApp.instance.container.updater.checkNow()
         "updatesource" -> if (BuildConfig.DEBUG) TrydentApp.instance.container.updater.setDebugSource(arg)
         "exclusions" -> { openSettings("search"); push(Route.SearchExclusions) }
+        "panemenu" -> state.paneCommand = PaneCommand.Menu
+        "panes" -> when (arg) {
+            "swap" -> state.paneCommand = PaneCommand.Swap
+            "stacked" -> TrydentApp.instance.container.settings.setPaneStacked(true)
+            "side" -> TrydentApp.instance.container.settings.setPaneStacked(false)
+        }
+        "pairsave" -> {
+            val c = TrydentApp.instance.container
+            c.settings.savePanePair(state.currentPair(arg.ifBlank { null }, c))
+        }
+        // "pair:<id or name>"
+        "pair" -> {
+            val c = TrydentApp.instance.container
+            c.settings.settings.value.panePairs.firstOrNull { it.id == arg || it.name.equals(arg, true) }?.let { openPair(it, c) }
+        }
         "pane" -> arg.toIntOrNull()?.takeIf { it in 0..1 }?.let { state.activePane = it }
         "back" -> back()
     }

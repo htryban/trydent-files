@@ -38,10 +38,13 @@ class KnownHosts(private val file: File) {
     }
 
     /** Checks keys against the trusted ones; a mismatch is kept in [problem] for the caller to throw. */
-    inner class Verifier(private val connId: String) : HostKeyVerifier {
+    inner class Verifier(private val connId: String, private val primaryHost: String? = null) : HostKeyVerifier {
         @Volatile var problem: HostKeyProblem? = null
 
-        override fun verify(hostname: String, port: Int, key: PublicKey): Boolean {
+        // Over a second address (Tailscale) the key is checked against the one stored for the main address:
+        // it is the same server, so the user isn't asked to trust it again.
+        override fun verify(host: String, port: Int, key: PublicKey): Boolean {
+            val hostname = primaryHost ?: host
             val type = KeyType.fromKey(key).toString()
             val blob = Buffer.PlainBuffer().putPublicKey(key).compactData
             val b64 = Base64.encodeToString(blob, Base64.NO_WRAP)
@@ -52,8 +55,8 @@ class KnownHosts(private val file: File) {
             return false
         }
 
-        override fun findExistingAlgorithms(hostname: String, port: Int): List<String> =
-            synchronized(lock) { entries.filter { it.first == tag(hostname, port) }.map { it.second } }
+        override fun findExistingAlgorithms(host: String, port: Int): List<String> =
+            synchronized(lock) { entries.filter { it.first == tag(primaryHost ?: host, port) }.map { it.second } }
     }
 
     private fun tag(host: String, port: Int) = "${host.lowercase()}:$port"

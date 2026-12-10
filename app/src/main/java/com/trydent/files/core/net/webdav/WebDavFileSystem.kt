@@ -5,6 +5,7 @@ import com.trydent.files.core.net.CertProblem
 import com.trydent.files.core.net.NetConnection
 import com.trydent.files.core.net.NetFileSystem
 import com.trydent.files.core.net.NetProblem
+import com.trydent.files.core.net.NetRoutes
 import com.trydent.files.core.net.NetSecrets
 import com.trydent.files.core.net.NetTestResult
 import com.trydent.files.core.net.PinnedTrust
@@ -74,11 +75,17 @@ class WebDavFileSystem(
             .build()
     }
 
-    private val base: HttpUrl by lazy {
-        try {
-            DavUrl.base(connection.https, connection.host, connection.port, connection.basePath)
-        } catch (e: IllegalArgumentException) {
-            throw NetProblem(connection.id, "That isn't a valid server address", e)
+    /** The DAV root on the address in use; rebuilt when the address changes (main or second address). */
+    private val bases = java.util.concurrent.ConcurrentHashMap<String, HttpUrl>()
+
+    private fun base(): HttpUrl {
+        val host = NetRoutes.hostFor(connection)
+        return bases.getOrPut(host) {
+            try {
+                DavUrl.base(connection.https, host, connection.port, connection.basePath)
+            } catch (e: IllegalArgumentException) {
+                throw NetProblem(connection.id, "That isn't a valid server address", e)
+            }
         }
     }
 
@@ -86,6 +93,7 @@ class WebDavFileSystem(
 
     /** The URL of [path] (relative to the DAV root); folders end in a slash. */
     private fun url(path: String, folder: Boolean = false): HttpUrl {
+        val base = base()
         val b = base.newBuilder()
         // The root URL may already end in an empty segment.
         if (base.pathSegments.lastOrNull() == "") b.removePathSegment(base.pathSize - 1)
@@ -145,14 +153,23 @@ class WebDavFileSystem(
         }
         return when (e) {
             is UnknownHostException, is ConnectException, is NoRouteToHostException, is SocketTimeoutException ->
-                NetProblem(connection.id, "Can't reach ${connection.host}", e)
-            is IOException -> NetProblem(connection.id, "Can't reach ${connection.host}: ${e.message ?: "connection lost"}", e)
+                NetProblem(connection.id, "Can't reach ${NetRoutes.current(connection)}", e)
+            is IOException -> NetProblem(connection.id, "Can't reach ${NetRoutes.current(connection)}: ${e.message ?: "connection lost"}", e)
             else -> FsException(e.message ?: e.javaClass.simpleName, e)
         }
     }
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) {
-        try { block() } catch (e: Exception) { throw map(e) }
+        try {
+            try { block() } catch (e: Exception) {
+                // A remembered address that stopped answering: choose again once.
+                if (connection.altHost.isNotBlank() && (e is ConnectException || e is SocketTimeoutException ||
+                        e is UnknownHostException || e is NoRouteToHostException)) {
+                    NetRoutes.forget(connection.id)
+                    block()
+                } else throw e
+            }
+        } catch (e: Exception) { throw map(e) }
     }
 
     override fun close() {
@@ -231,7 +248,7 @@ class WebDavFileSystem(
 
     override suspend fun details(path: String): Map<String, String> = io {
         buildMap {
-            put("Server", connection.host + (if (connection.port != (if (connection.https) 443 else 80)) ":${connection.port}" else ""))
+            put("Server", NetRoutes.current(connection) + (if (connection.port != (if (connection.https) 443 else 80)) ":${connection.port}" else ""))
             lastServer?.let { put("Software", it) }
             put("Protocol", if (connection.https) "WebDAV over HTTPS" else "WebDAV over HTTP (not encrypted)")
             runCatching {

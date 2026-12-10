@@ -6,11 +6,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import coil3.request.addLastModifiedToFileCacheKey
 import coil3.request.crossfade
 import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
 import coil3.video.VideoFrameDecoder
 import com.trydent.files.core.apk.ApkScanner
+import com.trydent.files.core.autobackup.BackupManager
+import com.trydent.files.core.autobackup.Backups
 import com.trydent.files.core.audio.AudioController
 import com.trydent.files.core.video.VideoController
 import com.trydent.files.core.modzip.ModuleZipScanner
@@ -93,7 +96,7 @@ class AppContainer(val context: Context) {
     /** Every APK file on the device, read for cleanup (APK cleanup and APK versions screens). */
     val apks = ApkScanner(context, scope)
     val categories = CategoryRepository(context, fileSystems, root) { settings.settings.value.searchExcluded }
-    val ops = OperationsManager(fileSystems, scope)
+    val ops = OperationsManager(fileSystems, scope, context)
     val rootAccess = RootAccess(context, root, settings, ops, scope)
     val modules = ModulesRepository(context, root)
     val moduleZips = ModuleZipScanner(context, scope, modules)
@@ -106,6 +109,14 @@ class AppContainer(val context: Context) {
         // Connections without their passwords and keys: those stay encrypted on this phone.
         override suspend fun export() = json.encodeToJsonElement(list, network.exportable())
         override suspend fun import(value: JsonElement) = network.import(json.decodeFromJsonElement(list, value))
+    }, object : SettingsBackup.Section {
+        private val list = ListSerializer(com.trydent.files.core.autobackup.BackupPlan.serializer())
+        private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        override val key = "backupPlans"
+        // The plans only: no history and no change records.
+        override suspend fun export() = json.encodeToJsonElement(list, backups.plans.value)
+        override suspend fun import(value: JsonElement) =
+            (backups as BackupManager).importPlans(json.decodeFromJsonElement(list, value))
     }))
     val index = FileIndex(context, root, fileSystems, scope) { storage.volumes().map { it.path } }
     val search = SearchEngine(context, fileSystems, index)
@@ -121,8 +132,11 @@ class AppContainer(val context: Context) {
     val video = VideoController(context, fileSystems) { ops.message(it) }
     /** In-app updates from GitHub Releases; its state feeds Home's banner and Settings › About. */
     val updater = Updater(context, settings, ops, scope)
+    /** Scheduled backups to network shares, clouds and other volumes. */
+    val backups: Backups = BackupManager(context, fileSystems, root, storage, ops, scope)
 
     init {
+        com.trydent.files.core.ops.TransferNotifications.watch(context.applicationContext as android.app.Application, ops, scope)
         // A sign-in that came back after the process had died still gets finished.
         oauth.onOrphan = { kind, tokens ->
             accounts(kind).signedIn(tokens)
@@ -176,6 +190,8 @@ class TrydentApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        com.trydent.files.core.net.Tailscale.init(this)
+        com.trydent.files.core.net.NetRoutes.init(this)
         container = AppContainer(this)
         container.updater.start()
         FileOpener.cleanCache(this)
@@ -202,6 +218,8 @@ class TrydentApp : Application(), SingletonImageLoader.Factory {
                 add(CloudThumbFetcher.Factory { container.fileSystems })
                 add(CloudThumbKeyer())
             }
+            // An overwritten picture (an edit saved over the original) must not keep its old thumbnail.
+            .addLastModifiedToFileCacheKey(true)
             .crossfade(true)
             .build()
 }

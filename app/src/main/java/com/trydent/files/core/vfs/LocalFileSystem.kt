@@ -54,6 +54,8 @@ class LocalFileSystem : FileSystem {
 
     override suspend fun openOutput(path: String): OutputStream = io { FileOutputStream(path) }
 
+    override suspend fun setModified(path: String, millis: Long): Boolean = io { File(path).setLastModified(millis) }
+
     override fun localPath(path: String) = path
 
     companion object {

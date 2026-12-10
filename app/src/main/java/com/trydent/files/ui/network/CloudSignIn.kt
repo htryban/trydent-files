@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CloudQueue
-import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -107,8 +105,8 @@ fun rememberCloudSignIn(onSignedIn: (CloudKind, CloudAccount) -> Unit = { _, _ -
 
 /** Row icon and tone of a provider. */
 fun CloudKind.icon() = when (this) {
-    CloudKind.Dropbox -> Icons.Rounded.CloudQueue
-    CloudKind.OneDrive -> Icons.Rounded.CloudSync
+    CloudKind.Dropbox -> com.trydent.files.ui.components.BrandIcons.Dropbox
+    CloudKind.OneDrive -> com.trydent.files.ui.components.BrandIcons.OneDrive
 }
 
 fun CloudKind.accent() = when (this) {

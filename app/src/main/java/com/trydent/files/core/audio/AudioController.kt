@@ -66,6 +66,8 @@ class AudioController(private val context: Context, private val message: (String
     var artist by mutableStateOf<String?>(null)
         private set
     var album by mutableStateOf<String?>(null)
+    /** The format of the audio track being played (codec, bitrate, sample rate), once the player knows it. */
+    var audioFormat by mutableStateOf<androidx.media3.common.Format?>(null)
         private set
     var artwork by mutableStateOf<ByteArray?>(null)
         private set
@@ -113,6 +115,8 @@ class AudioController(private val context: Context, private val message: (String
         title = (md.title ?: md.displayTitle)?.toString()
         artist = (md.artist ?: md.albumArtist)?.toString()
         album = md.albumTitle?.toString()
+        audioFormat = p.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+            ?.takeIf { it.length > 0 }?.getTrackFormat(0)
         val art = md.artworkData
         if (art == null) artwork = null else if (artwork?.contentEquals(art) != true) artwork = art
     }

@@ -99,7 +99,11 @@ data class CategoryUi(
     /** The category folder's own files and subfolders, for the styles that list it like a file explorer. */
     val listing: List<FileItem>? = null,
 ) {
-    val selectable: List<FileItem> get() = items + listing.orEmpty()
+    /**
+     * Everything that can be selected: the category's files and its folder's own listing. A file can be in
+     * both (a folder category lists its folder), so each path counts once, or a selection would carry it twice.
+     */
+    val selectable: List<FileItem> get() = (items + listing.orEmpty()).distinctBy { it.path }
 }
 
 class CategoryViewModel(private val c: AppContainer, private val source: CategorySource) : ViewModel() {
@@ -172,6 +176,7 @@ private fun CategoryScreen(view: CategoryView) {
     val c = LocalAppContainer.current
     val nav = LocalNavigator.current
     val context = LocalContext.current
+    val multiWindow = com.trydent.files.ui.browser.rememberMultiWindow()
     val scope = rememberCoroutineScope()
     val vm = viewModel(key = view.key) { CategoryViewModel(c, view.source) }
     val live by vm.state.collectAsStateWithLifecycle()
@@ -350,12 +355,13 @@ private fun CategoryScreen(view: CategoryView) {
                     val fsOf: (FileItem) -> com.trydent.files.core.vfs.FileSystem? = { c.fileSystems[it.location] }
                     val excluded = settings.searchExcluded.mapTo(HashSet()) { it.path }
                     // Two panes: drag photos, downloads... straight into the folder open on the other side.
-                    val drag = if (nav.dual) FileDragSource(
+                    val drag = if (nav.dual || multiWindow) FileDragSource(
                         enabled = true,
                         items = { vm.selected().ifEmpty { listOf(it) } },
                         from = null,
                         pane = nav.pane,
                         done = vm::clear,
+                        external = { com.trydent.files.core.util.FileOpener.dragClip(context, c.fileSystems, it) },
                     ) else null
                     val contentPadding = PaddingValues(bottom = pad.calculateBottomPadding() + 24.dp)
                     if (entries != null) SectionedCollection(

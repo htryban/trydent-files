@@ -15,13 +15,27 @@ import com.trydent.files.ui.video.VideoPip
 import com.trydent.files.ui.theme.TrydentTheme
 
 class MainActivity : ComponentActivity() {
+    /** A second copy the launcher stacked on the app's task: it closes at once (see [onCreate]). */
+    private var duplicate = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The launcher icon on a task something else started (a notification, the installer, a debug
+        // intent) stacks a fresh copy on top, with fresh navigation: the left pane back at Home. Close
+        // it, and the copy underneath, with everything where the user left it, shows again.
+        if (!isTaskRoot && intent?.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            duplicate = true
+            super.onCreate(savedInstanceState)
+            finish()
+            return
+        }
         val container = (application as TrydentApp).container
         installSplashScreen().setKeepOnScreenCondition { !container.settings.settings.value.loaded }
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         applyDebugExtras(intent)
         expandAudioIfAsked(intent)
+        openBackupIfAsked(intent)
+        resumeIfAsked(intent)
         setContent {
             val settings by container.settings.settings.collectAsStateWithLifecycle()
             TrydentTheme(settings.themeMode, settings.dynamicColor, settings.pureBlack) {
@@ -34,8 +48,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (duplicate) return
         applyDebugExtras(intent)
         expandAudioIfAsked(intent)
+        openBackupIfAsked(intent)
+        resumeIfAsked(intent)
     }
 
     /** Home gesture, Recents or another app: the user left on purpose, so the app keeps its place. */
@@ -49,17 +66,20 @@ class MainActivity : ComponentActivity() {
     // Picture-in-picture for the video player (see ui/video/VideoPip.kt).
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (duplicate) return
         leftOnPurpose = true
         VideoPip.onUserLeaveHint(this, (application as TrydentApp).container.video)
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (duplicate) return
         VideoPip.onModeChanged(this, (application as TrydentApp).container.video, isInPictureInPictureMode)
     }
 
     override fun onStop() {
         super.onStop()
+        if (duplicate) return
         // Back out of the app (Android 12+ keeps the activity): the next launch opens at the start folder again.
         val container = (application as TrydentApp).container
         if (!leftOnPurpose && !isChangingConfigurations && !isInPictureInPictureMode && AppStart.atBrowseRoot() &&
@@ -73,7 +93,22 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_EXPAND_AUDIO, false) == true) (application as TrydentApp).container.audio.let { if (it.active) it.expanded = true }
     }
 
+    /** A backup notification opens that backup's history (works in release builds too). */
+    private fun openBackupIfAsked(intent: Intent?) {
+        intent?.getStringExtra(com.trydent.files.core.autobackup.BackupRules.EXTRA_OPEN_BACKUP)?.let {
+            com.trydent.files.ui.autobackup.BackupDeepLink.planId.value = it
+        }
+    }
+
+    /** The "didn't finish" notification's buttons open the app and run the choice in the foreground. */
+    private fun resumeIfAsked(intent: Intent?) {
+        val action = intent?.getStringExtra(EXTRA_OPS_RESUME) ?: return
+        intent.removeExtra(EXTRA_OPS_RESUME)
+        (application as TrydentApp).container.ops.resume(action)
+    }
+
     companion object {
+        const val EXTRA_OPS_RESUME = "ops_resume"
         const val EXTRA_EXPAND_AUDIO = "expand_audio"
     }
 

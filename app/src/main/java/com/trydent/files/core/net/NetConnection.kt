@@ -46,6 +46,8 @@ data class NetConnection(
     val tls: FtpTls = FtpTls.None,
     /** WebDAV over HTTPS and FTPS: SHA-256 of the one certificate the user trusted although the system doesn't. */
     val pinnedCert: String? = null,
+    /** A second address (Tailscale IP or name) tried when [host] can't be reached. Empty means none. */
+    val altHost: String = "",
 ) {
     /** "FTPS" for FTP with TLS, otherwise the type's name. */
     val typeLabel: String get() = if (type == NetType.Ftp && tls != FtpTls.None) "FTPS" else type.label

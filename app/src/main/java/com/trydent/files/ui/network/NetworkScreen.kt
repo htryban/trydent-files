@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
@@ -71,6 +72,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
@@ -104,6 +106,10 @@ fun NetworkScreen() {
     val servers by c.network.discovery.servers.collectAsStateWithLifecycle()
     val scanning by c.network.discovery.scanning.collectAsStateWithLifecycle()
     val onLan by c.network.discovery.onLan.collectAsStateWithLifecycle()
+    val tailscale by com.trydent.files.core.net.Tailscale.state.collectAsStateWithLifecycle()
+    val via by com.trydent.files.core.net.NetRoutes.via.collectAsStateWithLifecycle()
+    // Tailscale may have been started or stopped in its own app meanwhile.
+    LifecycleResumeEffect(Unit) { com.trydent.files.core.net.Tailscale.refresh(); onPauseOrDispose { } }
     var editor by remember { mutableStateOf<Editor?>(null) }
     var removing by remember { mutableStateOf<NetConnection?>(null) }
     // Machines not saved yet. One that's saved (any service of it) shows under Saved only; another
@@ -156,6 +162,28 @@ fun NetworkScreen() {
                     }
                 }
             }
+            if (tailscale != com.trydent.files.core.net.Tailscale.State.NotInstalled) item {
+                Spacer(Modifier.height(8.dp))
+                GroupCard {
+                    GroupRow(
+                        "Tailscale",
+                        Icons.Rounded.VpnKey,
+                        Accent.Teal.tone(),
+                        subtitle = when (tailscale) {
+                            com.trydent.files.core.net.Tailscale.State.On -> "Connected"
+                            com.trydent.files.core.net.Tailscale.State.Connecting -> "Connecting…"
+                            else -> "Off"
+                        },
+                        trailing = {
+                            when (tailscale) {
+                                com.trydent.files.core.net.Tailscale.State.Connecting -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                                com.trydent.files.core.net.Tailscale.State.On -> androidx.compose.material3.OutlinedButton(onClick = { com.trydent.files.core.net.Tailscale.disconnect() }) { Text("Disconnect") }
+                                else -> androidx.compose.material3.FilledTonalButton(onClick = { com.trydent.files.core.net.Tailscale.connect() }) { Text("Connect") }
+                            }
+                        },
+                    )
+                }
+            }
             // What's connected, cloud and network together; everything below only adds.
             if (accounts.isNotEmpty() || saved.isNotEmpty() || anyCloud) {
                 item { SectionHeader("Saved") }
@@ -166,7 +194,7 @@ fun NetworkScreen() {
                                 st.limit?.let { "${Format.size(st.used)} of ${Format.size(it)} used" } ?: "${Format.size(st.used)} used"
                             }
                             GroupRow(
-                                "Google Drive", Icons.Rounded.Cloud, Accent.Blue.tone(),
+                                "Google Drive", com.trydent.files.ui.components.BrandIcons.GoogleDrive, Accent.Blue.tone(),
                                 subtitle = listOfNotNull(a.email, used, a.microgType?.let { "via microG" }).joinToString(" · "),
                                 onClick = { nav.browse(c.drive.home(a.email)) },
                                 trailing = { AccountMenu(onSignOut = { signOut = a }) },
@@ -196,6 +224,7 @@ fun NetworkScreen() {
                                     conn.typeLabel,
                                     conn.host + if (conn.port != conn.defaultPort()) ":${conn.port}" else "",
                                     conn.share,
+                                    "via Tailscale".takeIf { via[conn.id] == true },
                                 ).joinToString(" · "),
                                 onClick = { nav.browse(c.network.home(conn)) },
                                 trailing = { ConnectionMenu(onEdit = { editor = Editor(conn, null) }, onRemove = { removing = conn }) },
@@ -208,7 +237,7 @@ fun NetworkScreen() {
             item {
                 GroupCard {
                     if (accounts.isEmpty()) {
-                        GroupRow("Google Drive", Icons.Rounded.Cloud, Accent.Blue.tone(), subtitle = "Sign in with your Google account",
+                        GroupRow("Google Drive", com.trydent.files.ui.components.BrandIcons.GoogleDrive, Accent.Blue.tone(), subtitle = "Sign in with your Google account",
                             onClick = { signIn(null) }, trailing = { Pill("Sign in", Accent.Blue.tone()) })
                     } else {
                         GroupRow("Add a Google account", Icons.Rounded.PersonAdd, Accent.Blue.tone(), subtitle = "Connect another Drive",
@@ -269,6 +298,37 @@ fun NetworkScreen() {
                             )
                         }
                     }
+                }
+            }
+            item { SectionHeader("Backups and downloads") }
+            item {
+                val backupPlans by c.backups.plans.collectAsStateWithLifecycle()
+                val backupStatus by c.backups.status.collectAsStateWithLifecycle()
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                var newPlan by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+                GroupCard {
+                    GroupRow(
+                        "Scheduled backups", Icons.Rounded.Backup, Accent.Green.tone(),
+                        subtitle = com.trydent.files.ui.autobackup.homeSubtitle(
+                            backupPlans, backupStatus, System.currentTimeMillis(),
+                            android.text.format.DateFormat.is24HourFormat(ctx),
+                        ),
+                        onClick = { nav.push(com.trydent.files.ui.Route.Backups) },
+                    )
+                    GroupRow(
+                        "New backup or download", Icons.Rounded.Add, Accent.Green.tone(),
+                        subtitle = "Copy the phone to a NAS or cloud account, or pull a NAS folder to the phone",
+                        onClick = { newPlan = true },
+                    )
+                }
+                if (newPlan) {
+                    val env by c.backups.environment.collectAsStateWithLifecycle()
+                    com.trydent.files.ui.autobackup.TemplateSheet(
+                        swift = env.swiftBackup != null,
+                        rooted = env.rootGranted,
+                        onDismiss = { newPlan = false },
+                        onPick = { newPlan = false; nav.push(com.trydent.files.ui.Route.BackupEditor(template = it)) },
+                    )
                 }
             }
             item { SectionHeader("Add") }

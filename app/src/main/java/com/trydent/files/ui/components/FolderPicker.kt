@@ -105,6 +105,8 @@ fun FolderPickerDialog(
     onDone: (List<FsLocation>) -> Unit,
     /** One folder only: a tap on a checkbox replaces the pick, and Done needs exactly one. */
     single: Boolean = false,
+    /** Open here instead of the start of internal storage. */
+    start: FsLocation? = null,
 ) {
     val c = LocalAppContainer.current
     val settings by c.settings.settings.collectAsStateWithLifecycle()
@@ -114,12 +116,12 @@ fun FolderPickerDialog(
     val primary = FsLocation(LocalFileSystem.ID, c.storage.primaryPath)
     // A category's root folders: open where the first one is, with root shown.
     val rootPick = initial.firstOrNull { it.fsId == RootFileSystem.ID }
-    var showRoot by remember { mutableStateOf(rootPick != null) }
+    var showRoot by remember { mutableStateOf(rootPick != null || start?.fsId == RootFileSystem.ID) }
     var showHidden by remember {
         mutableStateOf(settings.showHidden || initial.any { f -> f.path.split('/').any { it.startsWith(".") } })
     }
     // Null: the list of places (storage volumes, and Root when shown).
-    var at by remember { mutableStateOf(if (rootPick != null && c.root.isGranted) rootPick.parent else primary) }
+    var at by remember { mutableStateOf(start ?: if (rootPick != null && c.root.isGranted) rootPick.parent else primary) }
     val picked = remember { mutableStateListOf<FsLocation>().apply { addAll(initial) } }
     val rootShown = showRoot && rootGranted
     val volumeRoot = at?.let { loc -> loc.fsId == LocalFileSystem.ID && (loc.path == primary.path || volumes.any { it.path == loc.path }) } == true
@@ -170,6 +172,7 @@ fun FolderPickerDialog(
         onDismissRequest = { up?.invoke() ?: onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        DialogSystemBars()
         Scaffold(
             topBar = {
                 TopAppBar(

@@ -83,6 +83,10 @@ import com.trydent.files.core.storage.CategoryRef
 import com.trydent.files.core.storage.CategorySource
 import com.trydent.files.core.storage.CategoryStats
 import com.trydent.files.core.storage.CustomCategory
+import com.trydent.files.core.storage.PanePair
+import com.trydent.files.LocalAppContainer
+import com.trydent.files.ui.panes.PairIcon
+import com.trydent.files.ui.panes.title
 import com.trydent.files.core.util.Format
 import com.trydent.files.ui.category.accent
 import com.trydent.files.ui.category.icon
@@ -244,6 +248,8 @@ fun CategoriesGrid(
     onStartEditing: () -> Unit,
     onRemove: (CategoryRef) -> Unit,
     onEdit: (CustomCategory) -> Unit,
+    onRenamePair: (PanePair) -> Unit,
+    customCategories: List<CustomCategory>,
     onAdd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -269,12 +275,17 @@ fun CategoriesGrid(
                         val dragging = reorder.dragged == ref.key
                         CategoryTile(
                             ref = ref,
-                            stats = stats[ref.source],
+                            stats = ref.source?.let(stats::get),
+                            customCategories = customCategories,
                             editing = editing,
                             dragging = dragging,
                             onOpen = { onOpen(ref) },
                             onRemove = { onRemove(ref) },
-                            onEdit = (ref as? CategoryRef.Custom)?.let { { onEdit(it.custom) } },
+                            onEdit = when (ref) {
+                                is CategoryRef.Custom -> ({ onEdit(ref.custom) })
+                                is CategoryRef.Panes -> ({ onRenamePair(ref.pair) })
+                                else -> null
+                            },
                             // Hold, then drag: a quick swipe still scrolls the page. Holding outside
                             // edit mode starts it with this tile already picked up. The gesture stays
                             // the same across that switch (keyed on the tile only), so it carries on.
@@ -319,6 +330,7 @@ fun CategoriesGrid(
 private fun CategoryTile(
     ref: CategoryRef,
     stats: CategoryStats?,
+    customCategories: List<CustomCategory>,
     editing: Boolean,
     dragging: Boolean,
     onOpen: () -> Unit,
@@ -342,11 +354,15 @@ private fun CategoryTile(
                 .then(dragHandle),
         ) {
             Column(Modifier.padding(16.dp)) {
-                IconTile(ref.icon, ref.accent.tone(), size = 44.dp)
+                if (ref is CategoryRef.Panes) PairIcon(ref.pair, customCategories) else IconTile(ref.icon, ref.accent.tone(), size = 44.dp)
                 Spacer(Modifier.height(14.dp))
                 Text(ref.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     when {
+                        ref is CategoryRef.Panes -> if (editing) "Tap to rename" else {
+                            val primary = LocalAppContainer.current.storage.primaryPath
+                            "${ref.pair.first.title(customCategories, primary)} · ${ref.pair.second.title(customCategories, primary)}"
+                        }
                         editing && onEdit != null -> "Tap to edit"
                         stats == null -> "…"
                         stats.count == 0 && stats.needsRoot -> "Needs root access"

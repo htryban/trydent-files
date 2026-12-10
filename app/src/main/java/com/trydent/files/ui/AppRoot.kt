@@ -1,6 +1,12 @@
 package com.trydent.files.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.layoutId
+import com.trydent.files.ui.panes.PaneMenu
+import com.trydent.files.ui.panes.PairNameDialog
+import com.trydent.files.ui.panes.currentPair
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -96,6 +102,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -134,6 +141,10 @@ import com.trydent.files.core.root.RootDialog
 import com.trydent.files.core.util.Format
 import com.trydent.files.ui.apk.ApkCleanupScreen
 import com.trydent.files.ui.storagemap.StorageMapScreen
+import com.trydent.files.ui.autobackup.BackupDeepLink
+import com.trydent.files.ui.autobackup.BackupEditorScreen
+import com.trydent.files.ui.autobackup.BackupHistoryScreen
+import com.trydent.files.ui.autobackup.BackupsScreen
 import com.trydent.files.ui.apk.ApkVersionsScreen
 import com.trydent.files.ui.modzip.ModuleZipCleanupScreen
 import com.trydent.files.ui.modzip.ModuleZipVersionsScreen
@@ -154,6 +165,7 @@ import com.trydent.files.ui.settings.DefaultAppsScreen
 import com.trydent.files.ui.components.SearchExclusionsScreen
 import com.trydent.files.ui.components.Tip
 import com.trydent.files.ui.components.TipIconButton
+import com.trydent.files.ui.components.InterruptedCard
 import com.trydent.files.ui.audio.AudioPlayerHost
 import com.trydent.files.ui.components.DoneToastHost
 import com.trydent.files.ui.components.DoneToastState
@@ -222,6 +234,17 @@ fun AppRoot() {
     val snackbar = remember { SnackbarHostState() }
     val toast = remember { DoneToastState() }
     val progress by container.ops.progress.collectAsStateWithLifecycle()
+    val interrupted by container.ops.interrupted.collectAsStateWithLifecycle()
+    val askBattery by container.ops.batteryAsk.collectAsStateWithLifecycle()
+    if (askBattery) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { container.ops.answerBattery(false) },
+            title = { Text("Keep long transfers running?") },
+            text = { Text("Android or the phone's battery manager can stop the app during a long transfer in the background. Let Trydent Files run without battery restrictions?") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { container.ops.answerBattery(true) }) { Text("Allow") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { container.ops.answerBattery(false) }) { Text("Not now") } },
+        )
+    }
     val holder = rememberSaveableStateHolder()
     val adaptive = currentWindowAdaptiveInfo()
     val windowWidth = currentWindowDpSize().width
@@ -252,6 +275,15 @@ fun AppRoot() {
     LaunchedEffect(Unit) {
         container.ops.done.collect { toast.show(it) }
     }
+    // A backup notification was tapped (MainActivity): Backups, then that backup's history.
+    val openBackup by BackupDeepLink.planId.collectAsState()
+    LaunchedEffect(openBackup, active) {
+        val id = openBackup ?: return@LaunchedEffect
+        BackupDeepLink.planId.value = null
+        if (active.tab != Tab.Browse) active.selectTab(Tab.Browse)
+        active.push(Route.Backups)
+        active.push(Route.BackupHistory(id))
+    }
     // Back from the root manager: check whether the app was allowed there.
     LifecycleResumeEffect(Unit) {
         container.rootAccess.onResume()
@@ -266,13 +298,23 @@ fun AppRoot() {
                     "rootdialog:link" -> container.rootAccess.showDialog(RootDialog.Link(openAfter = false))
                     "rootdialog:none" -> container.rootAccess.showDialog(null)
                     "index:reset" -> container.settings.resetSearchIndex()
+                    "tailscale:on" -> com.trydent.files.core.net.Tailscale.connect()
+                    "tailscale:off" -> com.trydent.files.core.net.Tailscale.disconnect()
+                    "routes" -> com.trydent.files.core.net.NetRoutes.describe(container.network.connections.value).let {
+                        android.util.Log.i("TFRoutes", it)
+                        container.ops.message(it)
+                    }
                     "dual:force" -> forceDual = true
                     "dual:auto" -> forceDual = false
                     // "start:<fsId>:<path>" sets the folder to open at start, "start:" clears it; "startreset" acts as if the user backed out.
                     "startreset" -> if (settings.startFolder != null) AppStart.reset()
                     "viewer:close" -> container.viewer.close()
+                    "viewer:edit" -> com.trydent.files.ui.viewer.EditorDebug.openCurrent?.invoke()
                     "audio:close" -> container.audio.close()
+                    "info:open" -> com.trydent.files.ui.viewer.InfoPanelDebug.commands.tryEmit(true)
+                    "info:close" -> com.trydent.files.ui.viewer.InfoPanelDebug.commands.tryEmit(false)
                     else -> if (cmd.startsWith("view:")) scope.launch { debugView(container, cmd.removePrefix("view:")) }
+                    else if (cmd.startsWith("edit:")) com.trydent.files.ui.viewer.EditorDebug.command?.invoke(cmd.removePrefix("edit:"))
                     else if (cmd.startsWith("homestyle:")) {
                         com.trydent.files.core.settings.StorageCardStyle.entries
                             .firstOrNull { it.name.equals(cmd.removePrefix("homestyle:"), ignoreCase = true) }
@@ -293,6 +335,27 @@ fun AppRoot() {
                         }.onSuccess { container.ops.message("Debug backup $what done") }
                             .onFailure { container.ops.message("Debug backup $what failed: ${it.message}") }
                     }
+                    else if (cmd == "opsjournal") {
+                        val j = container.ops.debugJournal()
+                        android.util.Log.i("TFTransfer", "journal: $j")
+                        container.ops.message("journal: ${j ?: "none"}")
+                    }
+                    // Debug: "netdrop:<seconds>" makes remote copy reads and writes fail as a lost connection.
+                    else if (cmd.startsWith("netdrop:")) container.ops.debugNetDrop(cmd.removePrefix("netdrop:").toIntOrNull() ?: 30)
+                    else if (cmd == "battery") container.ops.message("battery: ${container.ops.debugBattery()}")
+                    else if (cmd.startsWith("opsresume:")) container.ops.resume(cmd.removePrefix("opsresume:"))
+                    else if (cmd.startsWith("copy:") || cmd.startsWith("move:")) scope.launch {
+                        // "copy:<srcFsId>:<srcPath>|<dstFsId>:<dstPath>" copies one item into a folder ("move:" moves it).
+                        val (a, b) = cmd.substringAfter(':').split('|')
+                        // Network ids hold a colon too ("smb:<id>"): split where the path starts.
+                        val src = com.trydent.files.core.search.SearchExclusions.decode(a)
+                        val dst = com.trydent.files.core.search.SearchExclusions.decode(b)
+                        runCatching { container.ops.transfer(listOf(container.fileSystems[src!!].stat(src.path)), dst!!, move = cmd.startsWith("move:")) }
+                            .onFailure { container.ops.message("${cmd.substringBefore(':')}: ${it.message}") }
+                    }
+                    else if (cmd.startsWith("bkrun:")) container.backups.runNow(cmd.removePrefix("bkrun:"))
+                    else if (cmd.startsWith("bkcancel:")) container.backups.cancel(cmd.removePrefix("bkcancel:"))
+                    else if (cmd == "bkenv") container.backups.refreshEnvironment()
                     else if (cmd.startsWith("start:")) container.settings.setStartFolder(SearchExclusions.decode(cmd.removePrefix("start:")))
                     else active.debugCommand(cmd, nav)
                 }
@@ -368,6 +431,13 @@ fun AppRoot() {
                         exit = slideOutVertically { it } + fadeOut(),
                     ) {
                         progress?.let { ProgressCard(it, onCancel = container.ops::cancel) }
+                    }
+                    AnimatedVisibility(
+                        visible = progress == null && interrupted != null,
+                        enter = slideInVertically { it } + fadeIn(),
+                        exit = slideOutVertically { it } + fadeOut(),
+                    ) {
+                        interrupted?.let { InterruptedCard(it, onAct = container.ops::resume) }
                     }
                     SnackbarHost(snackbar)
                     // Not under a full-window player, which shows its own.
@@ -527,27 +597,89 @@ private val PaneGap = 12.dp
 private val HandleTouch = 32.dp
 
 /**
- * The Browse tab: one pane, or two side by side. Each pane is composed at a fixed spot whether
- * or not the other is showing, so folding and unfolding the phone keeps both panes' places.
- * The divider between them drags; pulled (or flicked) to an edge, it closes the pane it covers
- * and the other one carries on alone. Turning two panes back on slides the second one in.
+ * The Browse tab: one pane, or two side by side (or one above the other). Each pane is composed at
+ * a fixed spot whether or not the other is showing, so folding and unfolding the phone keeps both
+ * panes' places. The divider between them drags; pulled (or flicked) to an edge, it closes the
+ * pane it covers and the other one carries on alone. Turning two panes back on slides the second
+ * one in. A tap on the divider opens a small menu (swap, direction, save the pair to Home).
+ *
+ * Panes sit in two "slots", start (left, or top) and end. Which pane is in which slot, and the
+ * direction, are layout decisions made in one custom Layout: the pane composables never move
+ * between parents, so swapping or turning the split keeps their state. [split] and the divider
+ * are in slot terms: the start slot's share of the room.
  */
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 private fun BrowsePanes(nav: NavState, dual: Boolean, viewerOpen: Boolean, railAtEnd: Boolean, onClosePane: () -> Unit) {
+    val container = LocalAppContainer.current
+    val settings by container.settings.settings.collectAsStateWithLifecycle()
+    val stacked = settings.paneStacked
+    // Local, so a swap shows in the frame it happens in; the stored value follows.
+    var swapped by remember { mutableStateOf(settings.panesSwapped) }
+    LaunchedEffect(settings.panesSwapped) { swapped = settings.panesSwapped }
+    SideEffect { nav.stacked = stacked; nav.swapped = swapped }
+    // Panes and slots trade places the same way.
+    fun slotOf(pane: Int) = if (swapped) 1 - pane else pane
     val holder = rememberSaveableStateHolder()
-    var split by rememberSaveable { mutableFloatStateOf(0.5f) }
-    var originX by remember { mutableFloatStateOf(0f) }
+    // Stored, so the divider stays where it was left when the app opens again.
+    var split by rememberSaveable { mutableFloatStateOf(settings.paneSplit) }
+    SideEffect { nav.splitShare = split }
+    fun keepSplit() = container.settings.setPaneSplit(split)
+    var origin by remember { mutableStateOf(Offset.Zero) }
     val hinges = currentWindowAdaptiveInfo().windowPosture.hingeList
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
-    // Where the divider sits, as pane 0's share of the room. Follows the finger while dragging.
+    val scope = rememberCoroutineScope()
+    // Where the divider sits, as the start slot's share of the room. Follows the finger while dragging.
     val pos = remember { Animatable(split) }
     var drag by remember { mutableStateOf<Float?>(null) }
     var closing by remember { mutableStateOf(false) }
-    // While the second pane slides in: where the divider ends up, so both panes lay out once, at their final widths.
+    // While the second pane slides in: where the divider ends up, so both panes lay out once, at their final sizes.
     var settling by remember { mutableStateOf<Float?>(null) }
     val seen = remember { BooleanArray(2) } // [placed once, was showing two panes]
+    var menuOpen by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    // A swap slides the panes past each other: [swapT] runs 0 to 1 from where they were.
+    val swapT = remember { Animatable(1f) }
+    var swapFromPos by remember { mutableFloatStateOf(0.5f) }
+    var swapFromSwapped by remember { mutableStateOf(false) }
+    val activeSlot = slotOf(nav.activePane)
+
+    fun swapSides() {
+        scope.launch {
+            val from = pos.value
+            pos.stop()
+            swapFromPos = from; swapFromSwapped = swapped
+            if (dual) swapT.snapTo(0f)
+            pos.snapTo(1f - from)
+            split = 1f - split
+            keepSplit()
+            swapped = !swapped
+            container.settings.setPanesSwapped(swapped)
+            if (dual) swapT.animateTo(1f, tween(340, easing = FastOutSlowInEasing))
+        }
+    }
+
+    // A saved pair sets the divider and the order (the layout state is here).
+    val request = nav.splitRequest
+    LaunchedEffect(request) {
+        request ?: return@LaunchedEffect
+        nav.splitRequest = null
+        swapT.snapTo(1f)
+        swapped = request.swapped
+        split = request.share
+        keepSplit()
+    }
+    val command = nav.paneCommand
+    LaunchedEffect(command) {
+        when (command) {
+            PaneCommand.Swap -> swapSides()
+            PaneCommand.Menu -> if (dual) { menuOpen = true; haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) }
+            null -> {}
+        }
+        nav.paneCommand = null
+    }
+
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -561,27 +693,33 @@ private fun BrowsePanes(nav: NavState, dual: Boolean, viewerOpen: Boolean, railA
                 else Modifier,
             )
             // Where the panes start: the hinge's position is in window coordinates.
-            .onGloballyPositioned { originX = it.positionInWindow().x },
+            .onGloballyPositioned { origin = it.positionInWindow() },
     ) {
         val gapPx = with(density) { PaneGap.toPx() }
-        // The width the two panes share: all of it but the gap between them.
-        val room = (with(density) { maxWidth.toPx() } - gapPx).coerceAtLeast(1f)
-        // Half-open like a book: split exactly at the hinge so nothing sits in the fold.
-        val hinge = hinges.firstOrNull { it.isVertical && (it.isSeparating || it.isOccluding) }
-        val target = hinge?.let { ((it.bounds.center.x - originX - gapPx / 2) / room).coerceIn(0.25f, 0.75f) } ?: split
+        // The room the two panes share along the divider's axis: all of it but the gap between them.
+        val room = (with(density) { (if (stacked) maxHeight else maxWidth).toPx() } - gapPx).coerceAtLeast(1f)
+        // Half-open like a book (or a tabletop, when stacked): split exactly at the hinge so nothing sits in the fold.
+        val hinge = hinges.firstOrNull { (it.isVertical != stacked) && (it.isSeparating || it.isOccluding) }
+        val target = hinge?.let {
+            val at = if (stacked) it.bounds.center.y - origin.y else it.bounds.center.x - origin.x
+            ((at - gapPx / 2) / room).coerceIn(0.25f, 0.75f)
+        } ?: split
+        val handleShown = dual && hinge == null
+        // The menu belongs to a visible divider.
+        LaunchedEffect(handleShown) { if (!handleShown) menuOpen = false }
 
         // While one pane shows, the divider waits at the edge the other one will come in from.
-        LaunchedEffect(dual, target, if (dual) -1 else nav.activePane) {
+        LaunchedEffect(dual, target, if (dual) -1 else activeSlot) {
             val placed = seen[0]; val wasDual = seen[1]
             seen[0] = true; seen[1] = dual
             when {
                 !dual -> {
-                    if (closing) { closing = false; split = 0.5f }
-                    pos.snapTo(if (nav.activePane == 0) 1f else 0f)
+                    if (closing) { closing = false; split = 0.5f; keepSplit() }
+                    pos.snapTo(if (activeSlot == 0) 1f else 0f)
                 }
                 !placed -> pos.snapTo(target)
                 // The pane that wasn't showing slides in from its side. It gets a couple of frames to
-                // compose first (off screen, at its final width), so the slide doesn't stutter.
+                // compose first (off screen, at its final size), so the slide doesn't stutter.
                 !wasDual -> try {
                     settling = target
                     withFrameNanos { }; withFrameNanos { }
@@ -595,66 +733,115 @@ private fun BrowsePanes(nav: NavState, dual: Boolean, viewerOpen: Boolean, railA
 
         val shown = (drag ?: pos.value).coerceIn(0f, 1f)
         fun armedAt(f: Float?) = f != null && (f < CloseAt || f > 1f - CloseAt)
-        // Pane 0 or 1 about to close (or closing), else -1.
-        val closingPane = when {
+        // The slot (0 start, 1 end) about to close (or closing), else -1.
+        val closingSlot = when {
             !dual || !(drag != null || closing) -> -1
             shown < CloseAt -> 0
             shown > 1f - CloseAt -> 1
             else -> -1
         }
 
-        Row(Modifier.fillMaxSize()) {
-            for (pane in 0..1) {
-                val visible = dual || nav.activePane == pane
-                if (visible) {
-                    val share = if (pane == 0) shown else 1f - shown
-                    val isActive = nav.activePane == pane
-                    val border by animateFloatAsState(if (dual && isActive) 1f else 0f, label = "active")
-                    // Squeezed past its narrowest, a pane dims; its content keeps that width and slides under the edge.
-                    val squeeze = if (dual && settling == null) ((MinSplit - share) / MinSplit).coerceIn(0f, 1f) else 0f
-                    val fixed = settling?.let { ((if (pane == 0) it else 1f - it) * room).toInt() }
-                    Box(
-                        Modifier
-                            .weight(if (dual) share.coerceAtLeast(0.0001f) else 1f)
-                            .fillMaxHeight()
-                            .then(
-                                if (dual) Modifier
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f * border), RoundedCornerShape(24.dp))
-                                else Modifier,
-                            )
-                            .pointerInput(pane) {
-                                awaitEachGesture {
-                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                    if (nav.activePane != pane) nav.activePane = pane
-                                }
-                            },
-                    ) {
+        Layout(
+            content = {
+                for (pane in 0..1) key(pane) {
+                    val visible = dual || nav.activePane == pane
+                    if (visible) {
+                        val slot = slotOf(pane)
+                        val share = if (slot == 0) shown else 1f - shown
+                        val isActive = nav.activePane == pane
+                        val border by animateFloatAsState(if (dual && isActive) 1f else 0f, label = "active")
+                        // Squeezed past its narrowest, a pane dims; its content keeps that size and slides under the edge.
+                        val squeeze = if (dual && settling == null) ((MinSplit - share) / MinSplit).coerceIn(0f, 1f) else 0f
+                        val fixed = settling?.let { ((if (slot == 0) it else 1f - it) * room).toInt() }
                         Box(
                             Modifier
-                                .fillMaxSize()
-                                .then(if (dual) Modifier.paneWidth(fixed, (room * MinSplit).toInt(), alignEnd = pinEnd(pane, staying = fixed != null && isActive)) else Modifier)
-                                .graphicsLayer { alpha = 1f - 0.5f * squeeze },
+                                .layoutId(pane)
+                                .then(
+                                    if (dual) Modifier
+                                        .clip(RoundedCornerShape(24.dp))
+                                        .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f * border), RoundedCornerShape(24.dp))
+                                    else Modifier,
+                                )
+                                .pointerInput(pane) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                        if (nav.activePane != pane) nav.activePane = pane
+                                    }
+                                },
                         ) {
-                            holder.SaveableStateProvider("pane$pane") {
-                                Pane(nav, Tab.Browse, pane, backEnabled = isActive && !viewerOpen, cornerPane = railAtEnd && pane == (if (dual) 1 else nav.activePane))
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .then(
+                                        if (dual) Modifier.paneExtent(
+                                            fixed, (room * MinSplit).toInt(), alignEnd = pinEnd(slot, staying = fixed != null && isActive), vertical = stacked,
+                                        ) else Modifier,
+                                    )
+                                    .graphicsLayer { alpha = 1f - 0.5f * squeeze },
+                            ) {
+                                holder.SaveableStateProvider("pane$pane") {
+                                    // The corner button belongs to the active pane, so New and Paste act on the folder the user picked.
+                                    Pane(nav, Tab.Browse, pane, backEnabled = isActive && !viewerOpen, cornerPane = railAtEnd && isActive)
+                                }
                             }
+                            CloseBadge(visible = closingSlot == slot, Modifier.align(Alignment.Center))
                         }
-                        CloseBadge(visible = closingPane == pane, Modifier.align(Alignment.Center))
                     }
                 }
-                if (pane == 0 && dual) PaneHandle(visible = hinge == null, armed = closingPane >= 0)
+                if (dual) PaneHandle(visible = hinge == null, armed = closingSlot >= 0, vertical = stacked, modifier = Modifier.layoutId("handle"))
+            },
+            modifier = Modifier.fillMaxSize(),
+        ) { measurables, constraints ->
+            val w = constraints.maxWidth
+            val h = constraints.maxHeight
+            val gap = gapPx.roundToInt()
+            val roomPx = room.roundToInt()
+            // Start and size along the divider's axis of a slot, for a divider at [at].
+            fun startOf(slot: Int, at: Float) = if (!dual || slot == 0) 0 else (roomPx * at).roundToInt() + gap
+            fun sizeOf(slot: Int, at: Float): Int {
+                val first = (roomPx * at).roundToInt()
+                return if (!dual) (if (stacked) h else w) else if (slot == 0) first else roomPx - first
+            }
+            val t = if (dual) swapT.value else 1f
+            val placed = measurables.mapNotNull { m ->
+                val id = m.layoutId
+                if (id == "handle") {
+                    val p = m.measure(if (stacked) Constraints.fixed(w, gap) else Constraints.fixed(gap, h))
+                    val at = (roomPx * shown).roundToInt() + ((roomPx * swapFromPos).roundToInt() - (roomPx * shown).roundToInt()) * (1f - t)
+                    p to at.roundToInt()
+                } else {
+                    val pane = id as Int
+                    val slot = slotOf(pane)
+                    val size = sizeOf(slot, shown)
+                    val p = m.measure(if (stacked) Constraints.fixed(w, size) else Constraints.fixed(size, h))
+                    val oldSlot = if (swapFromSwapped) 1 - pane else pane
+                    val now = startOf(slot, shown)
+                    val before = startOf(oldSlot, swapFromPos)
+                    p to (before + (now - before) * t).roundToInt()
+                }
+            }
+            layout(w, h) {
+                placed.forEach { (p, at) -> if (stacked) p.place(0, at) else p.place(at, 0) }
             }
         }
 
+        if (menuOpen) {
+            // Taps outside close it. The divider's own touch strip sits above, so dragging it works.
+            Box(
+                Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { menuOpen = false }) },
+            )
+        }
+
         // The touch target is wider than the gap it sits in, so the divider is easy to catch.
-        if (dual && hinge == null) {
+        if (handleShown) {
             val half = with(density) { HandleTouch.toPx() } / 2
             Box(
                 Modifier
-                    .offset { IntOffset((room * shown + gapPx / 2 - half).roundToInt(), 0) }
-                    .width(HandleTouch)
-                    .fillMaxHeight()
+                    .offset {
+                        val at = (room * shown + gapPx / 2 - half).roundToInt()
+                        if (stacked) IntOffset(0, at) else IntOffset(at, 0)
+                    }
+                    .then(if (stacked) Modifier.fillMaxWidth().height(HandleTouch) else Modifier.width(HandleTouch).fillMaxHeight())
                     .draggable(
                         state = rememberDraggableState { dx ->
                             val before = drag
@@ -666,8 +853,8 @@ private fun BrowsePanes(nav: NavState, dual: Boolean, viewerOpen: Boolean, railA
                                 )
                             }
                         },
-                        orientation = Orientation.Horizontal,
-                        onDragStarted = { pos.stop(); drag = pos.value },
+                        orientation = if (stacked) Orientation.Vertical else Orientation.Horizontal,
+                        onDragStarted = { menuOpen = false; pos.stop(); drag = pos.value },
                         onDragStopped = { velocity ->
                             val at = drag ?: return@draggable
                             val v = velocity / room
@@ -680,37 +867,95 @@ private fun BrowsePanes(nav: NavState, dual: Boolean, viewerOpen: Boolean, railA
                                 pos.animateTo(if (toStart) 0f else 1f, spring(stiffness = Spring.StiffnessMedium), initialVelocity = v)
                                 haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
                                 // The pane that's left takes over (and the back gesture with it).
-                                nav.activePane = if (toStart) 1 else 0
+                                nav.activePane = slotOf(if (toStart) 1 else 0)
                                 onClosePane()
                             } else {
                                 split = at.coerceIn(MinSplit, 1f - MinSplit)
+                                keepSplit()
                                 pos.animateTo(split, spring(stiffness = Spring.StiffnessMediumLow), initialVelocity = v)
                             }
                         },
                     )
-                    .pointerInput(Unit) { detectTapGestures(onDoubleTap = { split = 0.5f }) },
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = { menuOpen = false; split = 0.5f; keepSplit() },
+                            onTap = {
+                                menuOpen = !menuOpen
+                                if (menuOpen) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            },
+                        )
+                    },
             )
         }
+
+        if (menuOpen && handleShown) {
+            // Centred on the divider, kept inside the panes' area.
+            val centre = Offset(
+                if (stacked) constraints.maxWidth / 2f else room * shown + gapPx / 2,
+                if (stacked) room * shown + gapPx / 2 else constraints.maxHeight / 2f,
+            )
+            Layout(
+                content = {
+                    PaneMenu(
+                        stacked = stacked,
+                        onSwap = { menuOpen = false; swapSides() },
+                        onDirection = { menuOpen = false; container.settings.setPaneStacked(!stacked) },
+                        onSave = { menuOpen = false; saving = true },
+                    )
+                },
+                modifier = Modifier.fillMaxSize(),
+            ) { ms, c ->
+                val p = ms.first().measure(c.copy(minWidth = 0, minHeight = 0))
+                layout(c.maxWidth, c.maxHeight) {
+                    p.place(
+                        (centre.x - p.width / 2f).roundToInt().coerceIn(0, (c.maxWidth - p.width).coerceAtLeast(0)),
+                        (centre.y - p.height / 2f).roundToInt().coerceIn(0, (c.maxHeight - p.height).coerceAtLeast(0)),
+                    )
+                }
+            }
+        }
+    }
+
+    if (saving) {
+        val initial = remember { nav.currentPair(null, container).name }
+        PairNameDialog(
+            title = "Save pair to Home",
+            initial = initial,
+            confirm = "Save",
+            onConfirm = { name ->
+                saving = false
+                container.settings.savePanePair(nav.currentPair(name, container))
+                container.ops.done("Saved to Home")
+            },
+            onDismiss = { saving = false },
+        )
     }
 }
 
 /**
- * Whether a pane's content keeps to its right side while the pane's width changes. Normally it
- * keeps to the divider's side, so a squeezed pane slides under the screen edge and a pane coming
- * in follows the divider. While the other pane slides in, the one already showing ([staying])
- * keeps to its outer side: it goes straight to its final place and the newcomer fills the gap.
+ * Whether a pane's content keeps to its end side while its size changes. Normally it keeps to the
+ * divider's side, so a squeezed pane slides under the screen edge and a pane coming in follows the
+ * divider. While the other pane slides in, the one already showing ([staying]) keeps to its outer
+ * side: it goes straight to its final place and the newcomer fills the gap. [slot]: 0 start, 1 end.
  */
-private fun pinEnd(pane: Int, staying: Boolean) = if (staying) pane == 1 else pane == 0
+private fun pinEnd(slot: Int, staying: Boolean) = if (staying) slot == 1 else slot == 0
 
 /**
- * Lays a pane's content out [fixedPx] wide, or at least [minPx] wide, clipped and pinned to one
- * side, rather than reflowing it on every frame of a resize.
+ * Lays a pane's content out [fixedPx] long along the divider's axis, or at least [minPx] long,
+ * clipped and pinned to one side, rather than reflowing it on every frame of a resize.
  */
-private fun Modifier.paneWidth(fixedPx: Int?, minPx: Int, alignEnd: Boolean) = clipToBounds().layout { measurable, c ->
+private fun Modifier.paneExtent(fixedPx: Int?, minPx: Int, alignEnd: Boolean, vertical: Boolean) = clipToBounds().layout { measurable, c ->
     val w = c.maxWidth
-    val inner = fixedPx ?: maxOf(w, minPx)
-    val p = measurable.measure(c.copy(minWidth = inner, maxWidth = inner))
-    layout(w, p.height) { p.place(if (alignEnd) w - inner else 0, 0) }
+    val h = c.maxHeight
+    if (vertical) {
+        val inner = fixedPx ?: maxOf(h, minPx)
+        val p = measurable.measure(c.copy(minHeight = inner, maxHeight = inner))
+        layout(w, h) { p.place(0, if (alignEnd) h - inner else 0) }
+    } else {
+        val inner = fixedPx ?: maxOf(w, minPx)
+        val p = measurable.measure(c.copy(minWidth = inner, maxWidth = inner))
+        layout(w, h) { p.place(if (alignEnd) w - inner else 0, 0) }
+    }
 }
 
 /** Shows on a pane that closes when the divider is let go. */
@@ -725,15 +970,15 @@ private fun CloseBadge(visible: Boolean, modifier: Modifier) {
 }
 
 @Composable
-private fun PaneHandle(visible: Boolean, armed: Boolean) {
+private fun PaneHandle(visible: Boolean, armed: Boolean, vertical: Boolean, modifier: Modifier = Modifier) {
     val color by animateColorAsState(
         if (armed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, label = "handle",
     )
-    val height by animateDpAsState(if (armed) 72.dp else 48.dp, label = "handleHeight")
-    Box(Modifier.width(PaneGap).fillMaxHeight(), contentAlignment = Alignment.Center) {
+    val length by animateDpAsState(if (armed) 72.dp else 48.dp, label = "handleLength")
+    Box(modifier, contentAlignment = Alignment.Center) {
         if (visible) Box(
             Modifier
-                .size(width = 4.dp, height = height)
+                .size(width = if (vertical) length else 4.dp, height = if (vertical) 4.dp else length)
                 .clip(RoundedCornerShape(50))
                 .background(color),
         )
@@ -769,9 +1014,9 @@ private fun Pane(nav: NavState, tab: Tab, pane: Int, backEnabled: Boolean, corne
             entryProvider = entryProvider {
                 entry<Route.Home> { ScreenFrame { HomeScreen() } }
                 entry<Route.Browse> { r ->
-                    // The corner button belongs to the top screen of the pane beside the rail.
+                    // The corner button belongs to the top screen of the active pane; the Browse panes' other screens show none.
                     val top = nav.stack(tab, pane).lastOrNull() == r
-                    ScreenFrame { CornerFabScope(owns = cornerPane && top) { BrowserScreen(r.location) } }
+                    ScreenFrame { CornerFabScope(owns = cornerPane && top, shared = tab == Tab.Browse) { BrowserScreen(r.location) } }
                 }
                 entry<Route.CategoryList> { ScreenFrame { CategoryScreen(it.category) } }
                 entry<Route.CustomCategoryList> { ScreenFrame { CustomCategoryScreen(it.id) } }
@@ -789,6 +1034,9 @@ private fun Pane(nav: NavState, tab: Tab, pane: Int, backEnabled: Boolean, corne
                 entry<Route.ModuleZipVersions> { ScreenFrame { ModuleZipVersionsScreen(it.location) } }
                 entry<Route.ModuleZips> { ScreenFrame { ModuleZipCleanupScreen() } }
                 entry<Route.StorageMap> { ScreenFrame { StorageMapScreen() } }
+                entry<Route.Backups> { ScreenFrame { BackupsScreen() } }
+                entry<Route.BackupEditor> { ScreenFrame { BackupEditorScreen(it.planId, it.template) } }
+                entry<Route.BackupHistory> { ScreenFrame { BackupHistoryScreen(it.planId) } }
                 entry<Route.AppLogs> { ScreenFrame { AppLogsScreen() } }
                 entry<Route.AppLogFiles> { ScreenFrame { AppLogFilesScreen(it.pkg) } }
             },
@@ -907,7 +1155,8 @@ private fun ProgressCard(p: OpProgress, onCancel: () -> Unit) {
                     val detail = buildString {
                         if (p.bytesTotal > 0) append("${Format.size(p.bytesDone)} of ${Format.size(p.bytesTotal)}")
                         else if (p.filesTotal > 0) append("${p.filesDone} of ${p.filesTotal}")
-                        if (p.currentName.isNotEmpty()) append(" · ${p.currentName}")
+                        if (p.waiting != null) append(" · ${p.waiting}")
+                        else if (p.currentName.isNotEmpty()) append(" · ${p.currentName}")
                     }
                     if (detail.isNotEmpty()) {
                         Text(
@@ -918,6 +1167,10 @@ private fun ProgressCard(p: OpProgress, onCancel: () -> Unit) {
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                }
+                val tailscale by com.trydent.files.core.net.Tailscale.state.collectAsStateWithLifecycle()
+                if (p.waiting != null && tailscale == com.trydent.files.core.net.Tailscale.State.Off) {
+                    androidx.compose.material3.TextButton(onClick = { com.trydent.files.core.net.Tailscale.connect() }) { Text("Connect Tailscale") }
                 }
                 TipIconButton(Icons.Rounded.Close, "Cancel", onClick = onCancel)
             }

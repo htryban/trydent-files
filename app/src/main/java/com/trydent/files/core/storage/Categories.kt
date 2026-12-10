@@ -124,7 +124,8 @@ sealed interface CategoryRef {
     /** How the Home order names it: the built-in's name, or "custom:<id>". */
     val key: String
     val title: String
-    val source: CategorySource
+    /** What the tile counts; null for a tile with nothing to list (a pair of panes). */
+    val source: CategorySource?
 
     data class Builtin(val category: Category) : CategoryRef {
         override val key: String get() = category.name
@@ -138,8 +139,16 @@ sealed interface CategoryRef {
         override val source: CategorySource get() = CategorySource.Folders(custom.folders, custom.flat)
     }
 
+    /** A saved pair of panes. */
+    data class Panes(val pair: PanePair) : CategoryRef {
+        override val key: String get() = pairKey(pair.id)
+        override val title: String get() = pair.name
+        override val source: CategorySource? get() = null
+    }
+
     companion object {
         fun keyOf(customId: String) = "custom:$customId"
+        fun pairKey(pairId: String) = "pair:$pairId"
     }
 }
 
@@ -152,10 +161,12 @@ object CategoryLayout {
     val defaultKeys = defaults.map { it.name }
 
     /** What Home shows, in order. [order] null: the default; keys of deleted categories are skipped. */
-    fun shown(order: List<String>?, custom: List<CustomCategory>): List<CategoryRef> {
+    fun shown(order: List<String>?, custom: List<CustomCategory>, pairs: List<PanePair> = emptyList()): List<CategoryRef> {
         val customs = custom.associateBy { CategoryRef.keyOf(it.id) }
+        val paired = pairs.associateBy { CategoryRef.pairKey(it.id) }
         return (order ?: defaultKeys).distinct().mapNotNull { k ->
             customs[k]?.let(CategoryRef::Custom)
+                ?: paired[k]?.let(CategoryRef::Panes)
                 ?: Category.entries.firstOrNull { it.name == k }?.let(CategoryRef::Builtin)
         }
     }
@@ -261,15 +272,36 @@ class CategoryRepository(
         return "format!=? AND ($within)" to args.toTypedArray()
     }
 
+    /** Paths already handed to the scanner this run, so a row it keeps anyway isn't rescanned on every load. */
+    private val forgotten = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /**
+     * Has the media index drop its rows for [paths], files that are gone: scanning a missing path removes it,
+     * and with it the stale entry from Home's counts and from other apps' galleries.
+     */
+    private fun forget(paths: List<String>) {
+        val fresh = paths.filter { forgotten.add(it) }
+        if (fresh.isNotEmpty()) android.media.MediaScannerConnection.scanFile(context, fresh.toTypedArray(), null, null)
+    }
+
     private fun escapeLike(s: String) = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
     suspend fun stats(source: CategorySource, showHidden: Boolean): CategoryStats = withContext(Dispatchers.IO) {
         val media = selection(source, showHidden)?.let { (sel, args) ->
             runCatching {
-                resolver.query(filesUri, arrayOf(MediaStore.MediaColumns.SIZE), sel, args, null)?.use { cur ->
+                resolver.query(filesUri, arrayOf(MediaStore.MediaColumns.SIZE, dataCol), sel, args, null)?.use { cur ->
                     var bytes = 0L
-                    while (cur.moveToNext()) bytes += cur.getLong(0)
-                    CategoryStats(cur.count, bytes)
+                    var count = 0
+                    val gone = ArrayList<String>()
+                    while (cur.moveToNext()) {
+                        // Files deleted behind the media index's back don't count (see [items]).
+                        val path = cur.getString(1)
+                        if (path != null && !File(path).exists()) { gone += path; continue }
+                        bytes += cur.getLong(0)
+                        count++
+                    }
+                    forget(gone)
+                    CategoryStats(count, bytes)
                 }
             }.getOrNull()
         } ?: CategoryStats(0, 0)
@@ -300,9 +332,13 @@ class CategoryRepository(
             val projection = arrayOf(
                 dataCol, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.MIME_TYPE,
             )
+            val gone = ArrayList<String>()
             resolver.query(filesUri, projection, sel, args, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { cur ->
                 while (cur.moveToNext()) {
                     val path = cur.getString(0) ?: continue
+                    // The media index keeps a file deleted behind its back (by a root tool, or a computer over
+                    // USB) until its next scan: leave it out (a stat is ~0.1 ms) and have it forgotten.
+                    if (!File(path).exists()) { gone += path; continue }
                     out += FileItem(
                         location = FsLocation(LocalFileSystem.ID, path),
                         isDirectory = false,
@@ -312,6 +348,7 @@ class CategoryRepository(
                     )
                 }
             }
+            forget(gone)
         }
         if (source is CategorySource.Builtin && source.category == Category.Logs) {
             if (!root.isGranted) return@withContext out
