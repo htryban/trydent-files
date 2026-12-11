@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -73,6 +74,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -405,7 +408,7 @@ fun BrowserScreen(location: FsLocation) {
                         TipIconButton(Icons.Rounded.Delete, "Delete", onClick = { actions.delete = vm.selected(); vm.clearSelection() })
                         SelectionMenu(
                             selected = vm::selected, actions = actions, groupName = title, destination = location,
-                            downloads = null, onSelectAll = vm::selectAll, onClear = vm::clearSelection,
+                            downloads = null, shownFolder = location.takeUnless { state.flat }, onSelectAll = vm::selectAll, onClear = vm::clearSelection,
                         )
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
@@ -482,6 +485,15 @@ fun BrowserScreen(location: FsLocation) {
                                             c.settings.setStartFolder(location)
                                             c.ops.message("Trydent Files opens in $title from now on")
                                         }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Copy path") },
+                                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
+                                    onClick = {
+                                        menu = false
+                                        copyText(context, "path", pathText(c.fileSystems.find(location.fsId), location))
+                                        c.ops.done("Copied path")
                                     },
                                 )
                                 DropdownMenuItem(
@@ -596,6 +608,7 @@ fun BrowserScreen(location: FsLocation) {
                             Icons.Rounded.FolderOff,
                             "Nothing here",
                             if (state.hiddenCount > 0) "${Format.items(state.hiddenCount)} hidden" else "This folder is empty",
+                            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         )
                     } else FadeInIfLate(startedLoading) {
                         FileCollection(
@@ -613,6 +626,7 @@ fun BrowserScreen(location: FsLocation) {
                             onMore = { actions.sheet = it },
                             scrollResetKey = Triple(state.sort, settings.foldersFirst, state.flat),
                             reveal = nav.revealIn(location),
+                            revealAlso = nav.revealAlsoIn(location),
                             onRevealed = nav::clearReveal,
                             scrollLabel = remember(state.sort) { sortScrollLabel(state.sort) },
                             excluded = excludedHere,

@@ -442,6 +442,7 @@ private val Category.description: String
         Category.Documents -> "PDFs, Office files, text and e-books"
         Category.Apps -> "APK installers"
         Category.Logs -> "Crash dumps, ANR traces and log files"
+        Category.Recents -> "Files added in the last week"
     }
 
 /**
@@ -470,7 +471,7 @@ fun CategoryChooserSheet(
             item { SectionHeader("Standard") }
             item {
                 GroupCard {
-                    CategoryLayout.defaults.forEach { cat ->
+                    (CategoryLayout.defaults + CategoryLayout.optional).forEach { cat ->
                         val ref = CategoryRef.Builtin(cat)
                         val on = ref.key in shown
                         GroupRow(

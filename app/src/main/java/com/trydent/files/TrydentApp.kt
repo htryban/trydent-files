@@ -62,6 +62,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -81,7 +82,9 @@ class AppContainer(val context: Context) {
     val root = RootManager(context)
     val localFs = LocalFileSystem()
     val rootFs = RootFileSystem(root)
-    val fileSystems = FileSystems(localFs, rootFs)
+    /** Files other apps open in the viewers (see ViewerActivity). */
+    val contentFs = com.trydent.files.core.vfs.ContentFileSystem(context)
+    val fileSystems = FileSystems(localFs, rootFs, contentFs)
     /** Connected Google Drive accounts; registers one file system per account. */
     val drive = DriveAccounts(context, fileSystems, scope)
     /** Dropbox and OneDrive: sign-in, saved client ids, and one set of accounts each. */
@@ -96,7 +99,10 @@ class AppContainer(val context: Context) {
     /** Every APK file on the device, read for cleanup (APK cleanup and APK versions screens). */
     val apks = ApkScanner(context, scope)
     val categories = CategoryRepository(context, fileSystems, root) { settings.settings.value.searchExcluded }
-    val ops = OperationsManager(fileSystems, scope, context)
+    val ops = OperationsManager(fileSystems, scope, context,
+        exportEnabled = { settings.settings.value.copyForOtherApps },
+        quietEnabled = { settings.settings.value.quietCopy },
+    )
     val rootAccess = RootAccess(context, root, settings, ops, scope)
     val modules = ModulesRepository(context, root)
     val moduleZips = ModuleZipScanner(context, scope, modules)
@@ -166,6 +172,12 @@ class AppContainer(val context: Context) {
                 index.configure(cfg.on, cfg.system, cfg.excluded, cfg.network)
                 IndexJobService.schedule(context, cfg.on)
             }
+        }
+        // Other apps' "Open with" lists offer only the viewers that are on.
+        scope.launch {
+            settings.settings.filter { it.loaded }
+                .map { listOf(it.builtInViewer, it.videoPlayer, it.audioPlayer, it.pdfViewer, it.textEditor) }
+                .distinctUntilChanged().collect { com.trydent.files.core.open.ViewerEntries.sync(context, settings.settings.value) }
         }
         // Our own changes reach the index right away; the rest is picked up on refresh.
         scope.launch { ops.changes.collect { index.changed(it) } }

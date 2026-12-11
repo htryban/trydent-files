@@ -76,6 +76,10 @@ data class AppSettings(
     val dynamicColor: Boolean = true,
     val pureBlack: Boolean = false,
     val showHidden: Boolean = false,
+    /** Copy also puts the files on the system clipboard, to paste in other apps. */
+    val copyForOtherApps: Boolean = true,
+    /** Mark exported clips so the optional LSPosed hook hides System UI's "Copied" popup for them. */
+    val quietCopy: Boolean = true,
     val foldersFirst: Boolean = true,
     /** Sort order for folders without one of their own. */
     val defaultSort: SortSpec = SortSpec.DEFAULT,
@@ -157,6 +161,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val dynamic = booleanPreferencesKey("dynamic_color")
         val black = booleanPreferencesKey("pure_black")
         val hidden = booleanPreferencesKey("show_hidden")
+        val copyForOtherApps = booleanPreferencesKey("copy_for_other_apps")
+        val quietCopy = booleanPreferencesKey("quiet_copy")
         val foldersFirst = booleanPreferencesKey("folders_first")
         val defaultSort = stringPreferencesKey("default_sort")
         val view = stringPreferencesKey("view_mode")
@@ -224,6 +230,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         dynamicColor = this[K.dynamic] ?: true,
         pureBlack = this[K.black] ?: false,
         showHidden = this[K.hidden] ?: false,
+        copyForOtherApps = this[K.copyForOtherApps] ?: true,
+        quietCopy = this[K.quietCopy] ?: true,
         foldersFirst = this[K.foldersFirst] ?: true,
         defaultSort = SortSpec.decode(this[K.defaultSort]) ?: SortSpec.DEFAULT,
         viewMode = this[K.view]?.let { runCatching { ViewMode.valueOf(it) }.getOrNull() } ?: ViewMode.List,
@@ -277,6 +285,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     fun setDynamicColor(v: Boolean) = set { it[K.dynamic] = v }
     fun setPureBlack(v: Boolean) = set { it[K.black] = v }
     fun setShowHidden(v: Boolean) = set { it[K.hidden] = v }
+    fun setCopyForOtherApps(v: Boolean) = set { it[K.copyForOtherApps] = v }
+    fun setQuietCopy(v: Boolean) = set { it[K.quietCopy] = v }
     fun setFoldersFirst(v: Boolean) = set { it[K.foldersFirst] = v }
     fun setDefaultSort(spec: SortSpec) = set { it[K.defaultSort] = spec.encode() }
     fun setViewMode(v: ViewMode) = set { it[K.view] = v.name }

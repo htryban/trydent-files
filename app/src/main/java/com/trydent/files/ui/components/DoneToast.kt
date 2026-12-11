@@ -47,6 +47,8 @@ class DoneToastState {
     internal var label by mutableStateOf("")
     internal var visible by mutableStateOf(false)
     internal var tick by mutableIntStateOf(0)
+    /** The last [tick] a host has played. A host that (re)enters composition must not replay an old toast. */
+    internal var shown = 0
 
     fun show(text: String) { label = text; tick++ }
 }
@@ -60,6 +62,12 @@ class DoneToastState {
 fun DoneToastHost(state: DoneToastState, modifier: Modifier = Modifier) {
     LaunchedEffect(state.tick) {
         if (state.tick == 0) return@LaunchedEffect
+        if (state.tick == state.shown) {
+            // Already played: a host that took over mid-toast only finishes hiding it.
+            if (state.visible) { delay(HoldMs); state.visible = false }
+            return@LaunchedEffect
+        }
+        state.shown = state.tick
         state.visible = true
         delay(EnterMs + HoldMs)
         state.visible = false

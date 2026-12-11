@@ -12,7 +12,8 @@ data class FsLocation(val fsId: String, val path: String) {
         get() = if (path == "/") "/" else path.trimEnd('/').substringAfterLast('/')
 
     val parent: FsLocation?
-        get() = if (path == "/" || path.isEmpty()) null
+        // Files opened from another app (see ContentFileSystem) have no folder to show.
+        get() = if (path == "/" || path.isEmpty() || fsId == "content") null
         else copy(path = path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" })
 
     fun child(name: String) = copy(path = if (path.endsWith("/")) path + name else "$path/$name")

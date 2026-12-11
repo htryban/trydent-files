@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
+import com.trydent.files.core.open.ViewerEntries
+import com.trydent.files.core.vfs.ContentFileSystem
 import com.trydent.files.core.vfs.FileItem
 import com.trydent.files.core.vfs.FileSystem
 import com.trydent.files.core.vfs.FileSystems
@@ -40,6 +42,11 @@ object FileOpener {
         val files = items.filter { !it.isDirectory }.distinctBy { it.path }.mapNotNull { item ->
             fileSystems.find(item.location.fsId)?.localPath(item.path)?.let(::File)?.takeIf { it.canRead() }
         }
+        return clipOf(context, files)
+    }
+
+    /** Links to [files] as one typed clip (see [dragClip] for which links); null when none can be made. */
+    fun clipOf(context: Context, files: List<File>, extras: android.os.PersistableBundle? = null): ClipData? {
         if (files.isEmpty()) return null
         val indexed = runCatching { mediaUris(context, files.map { it.path }) }.getOrDefault(emptyMap())
         val uris = files.mapNotNull { f ->
@@ -48,7 +55,8 @@ object FileOpener {
         if (uris.isEmpty()) return null
         val types = uris.map { context.contentResolver.getType(it) ?: "application/octet-stream" }.distinct()
         val label = files.joinToString(", ") { it.name }
-        return ClipData(android.content.ClipDescription(label, types.toTypedArray()), ClipData.Item(uris.first())).apply {
+        val desc = android.content.ClipDescription(label, types.toTypedArray()).apply { if (extras != null) setExtras(extras) }
+        return ClipData(desc, ClipData.Item(uris.first())).apply {
             uris.drop(1).forEach { addItem(ClipData.Item(it)) }
         }
     }
@@ -93,7 +101,7 @@ object FileOpener {
             val key = Integer.toHexString("${item.location}|${item.lastModified}|${item.size}".hashCode())
             val dir = File(context.cacheDir, "shared/$key").apply { mkdirs() }
             val out = File(dir, item.copyName)
-            val reuse = fs.isRemote && out.exists() && (item.size == 0L || out.length() == item.size)
+            val reuse = (fs.isRemote || fs.id == ContentFileSystem.ID) && out.exists() && (item.size == 0L || out.length() == item.size)
             if (!reuse) {
                 // Its own partial file: the viewer may fetch a picture while it's also being shared.
                 val part = File.createTempFile(".part", null, dir)
@@ -184,12 +192,42 @@ object FileOpener {
             } catch (_: SecurityException) {
             }
         }
-        val intent = if (chooser) Intent.createChooser(view, "Open with") else view
+        // Never to our own viewer entries (they're for other apps asking us): that would open the file
+        // right back here. So the system's own default is used when it's another app, else a chooser without us.
+        val others = queryViewers(context, view)
+        if (others.isEmpty()) return if (!chooser) open(context, uri, "*/*", chooser = true) else false
+        val default = if (chooser) null else resolveViewer(context, view)
+        val intent = if (default != null) Intent(view).setComponent(ComponentName(default.packageName, default.name)) else
+            Intent.createChooser(view, if (chooser) "Open with" else null)
+                .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, ViewerEntries.components(context))
         return try {
             context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
         } catch (_: ActivityNotFoundException) {
-            if (!chooser) open(context, uri, "*/*", chooser = true) else false
+            false
         }
+    }
+
+    /** The activities of other apps that open [view]. */
+    private fun queryViewers(context: Context, view: Intent): List<android.content.pm.ActivityInfo> {
+        val pm = context.packageManager
+        val list = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            pm.queryIntentActivities(view, android.content.pm.PackageManager.ResolveInfoFlags.of(android.content.pm.PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+        } else {
+            @Suppress("DEPRECATION") pm.queryIntentActivities(view, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        return list.mapNotNull { it.activityInfo }.filter { it.packageName != context.packageName }
+    }
+
+    /** The app Android would open [view] with by itself (a default the user set); null when it would ask, or when that is us. */
+    private fun resolveViewer(context: Context, view: Intent): android.content.pm.ActivityInfo? {
+        val pm = context.packageManager
+        val r = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            pm.resolveActivity(view, android.content.pm.PackageManager.ResolveInfoFlags.of(android.content.pm.PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+        } else {
+            @Suppress("DEPRECATION") pm.resolveActivity(view, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        val a = r?.activityInfo ?: return null
+        return a.takeIf { it.packageName != context.packageName && it.packageName != "android" && !it.name.endsWith("ResolverActivity") }
     }
 
     fun share(context: Context, uris: List<Uri>, mime: String) {

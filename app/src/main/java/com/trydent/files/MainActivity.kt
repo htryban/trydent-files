@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
         expandAudioIfAsked(intent)
         openBackupIfAsked(intent)
         resumeIfAsked(intent)
+        showIfAsked(intent)
         setContent {
             val settings by container.settings.settings.collectAsStateWithLifecycle()
             TrydentTheme(settings.themeMode, settings.dynamicColor, settings.pureBlack) {
@@ -53,6 +54,14 @@ class MainActivity : ComponentActivity() {
         expandAudioIfAsked(intent)
         openBackupIfAsked(intent)
         resumeIfAsked(intent)
+        showIfAsked(intent)
+    }
+
+    /** The viewer window's "Show in folder": "<file|folder>\n<fsId>\n<path>". */
+    private fun showIfAsked(intent: Intent?) {
+        val parts = intent?.getStringExtra(EXTRA_SHOW)?.split('\n') ?: return
+        intent.removeExtra(EXTRA_SHOW)
+        if (parts.size == 3) ShowRequest.pending.value = ShowRequest.Show(com.trydent.files.core.vfs.FsLocation(parts[1], parts[2]), parts[0] == "folder")
     }
 
     /** Home gesture, Recents or another app: the user left on purpose, so the app keeps its place. */
@@ -110,6 +119,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_OPS_RESUME = "ops_resume"
         const val EXTRA_EXPAND_AUDIO = "expand_audio"
+        const val EXTRA_SHOW = "show_location"
     }
 
     /**

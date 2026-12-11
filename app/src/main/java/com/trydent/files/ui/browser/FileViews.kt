@@ -323,6 +323,8 @@ fun FileCollection(
     scrollLabel: ((FileItem) -> String?)? = null,
     /** Path of an item to scroll into view and flash; [onRevealed] runs once it has been (or isn't here). */
     reveal: String? = null,
+    /** More paths to flash with [reveal] (the first is the one scrolled to). */
+    revealAlso: List<String> = emptyList(),
     onRevealed: () -> Unit = {},
 ) {
     val selecting = selection.isNotEmpty()
@@ -340,12 +342,14 @@ fun FileCollection(
         }
     }
     var flashPath by remember { mutableStateOf<String?>(null) }
+    var flashAlso by remember { mutableStateOf<Set<String>>(emptySet()) }
     val flash = remember { Animatable(0f) }
     // Runs outside the effect: onRevealed() clears the request, which restarts the effect and would cut the fade short.
     val revealScope = rememberCoroutineScope()
     LaunchedEffect(reveal) {
         if (reveal == null) return@LaunchedEffect
         val index = items.indexOfFirst { it.path == reveal }
+        val also = revealAlso.toSet()
         onRevealed()
         if (index < 0) return@LaunchedEffect
         revealScope.launch {
@@ -358,11 +362,12 @@ fun FileCollection(
                 listState.scrollToItem(index, -h / 3)
             }
             flashPath = reveal
+            flashAlso = also
             try {
                 flash.snapTo(1f)
                 flash.animateTo(0f, tween(2000, delayMillis = 300, easing = LinearEasing))
             } finally {
-                if (flashPath == reveal) flashPath = null
+                if (flashPath == reveal) { flashPath = null; flashAlso = emptySet() }
             }
         }
     }
@@ -402,7 +407,7 @@ fun FileCollection(
                     onLongClick = { if (drag == null || item.path !in selection) onToggle(item) },
                     modifier = Modifier.animateItem().fileDragSource(drag, item, layer),
                     excluded = item.path in excluded,
-                    highlight = if (item.path == flashPath) flash::value else NoHighlight,
+                    highlight = if (item.path == flashPath || item.path in flashAlso) flash::value else NoHighlight,
                 )
             }
         }
@@ -421,7 +426,7 @@ fun FileCollection(
                     onMore = { onMore(item) },
                     modifier = Modifier.animateItem().fileDragSource(drag, item, layer),
                     excluded = item.path in excluded,
-                    highlight = if (item.path == flashPath) flash::value else NoHighlight,
+                    highlight = if (item.path == flashPath || item.path in flashAlso) flash::value else NoHighlight,
                 )
             }
         }

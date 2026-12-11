@@ -12,6 +12,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -91,8 +94,11 @@ fun CustomCategoryScreen(id: String) {
     val flat = custom?.flat == true
     val granted = root is RootState.Granted
     val folders = custom?.folders.orEmpty()
+    // Bumped by a pull to refresh, to look everything up again.
+    var pulled by remember { mutableIntStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
     // Looked up for their dates and item counts; a root folder only once root is granted.
-    val items by produceState(folders.map(::placeholder), folders, granted) {
+    val items by produceState(folders.map(::placeholder), folders, granted, pulled) {
         value = folders.map { f ->
             if (f.fsId == RootFileSystem.ID && !granted) return@map placeholder(f)
             try {
@@ -103,13 +109,15 @@ fun CustomCategoryScreen(id: String) {
                 placeholder(f)
             }
         }
+        if (!flat) refreshing = false
     }
 
     // Flattened: every file inside, listed again when files change.
     var changes by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { c.ops.changes.collect { changes++ } }
-    val files by produceState<List<FileItem>?>(null, flat, folders, settings.showHidden, granted, changes) {
+    val files by produceState<List<FileItem>?>(null, flat, folders, settings.showHidden, granted, changes, pulled) {
         value = if (!flat) null else c.categories.items(CategorySource.Folders(folders, flat = true), settings.showHidden)
+        refreshing = false
     }
     val listed = remember(flat, files, items, sort) {
         if (flat) files?.let { sortFiles(it, sort, foldersFirst = false) } else sortFiles(items, sort, foldersFirst = false)
@@ -174,9 +182,13 @@ fun CustomCategoryScreen(id: String) {
                 FlattenChip(custom)
             }
             val list = shown
-            when {
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = { refreshing = true; pulled++ },
+                modifier = Modifier.fillMaxSize(),
+            ) { when {
                 list == null -> FileCollectionSkeleton(settings.viewMode == ViewMode.Grid, PaddingValues(bottom = pad.calculateBottomPadding() + 24.dp))
-                list.isEmpty() -> EmptyState(Icons.Rounded.FolderOff, "Nothing in these folders yet")
+                list.isEmpty() -> EmptyState(Icons.Rounded.FolderOff, "Nothing in these folders yet", modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()))
                 else -> FadeInIfLate(startedLoading) { FileCollection(
                     items = list,
                     fs = { c.fileSystems.find(it.location.fsId) },
@@ -193,7 +205,7 @@ fun CustomCategoryScreen(id: String) {
                     scrollResetKey = sort to flat,
                     scrollLabel = remember(sort) { sortScrollLabel(sort) },
                 ) }
-            }
+            } }
         }
     }
     FileActionsHost(actions, onChanged = {}, shownFolder = null)

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Flight
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Inventory2
@@ -91,6 +92,7 @@ val Category.icon: ImageVector
         Category.Screenshots -> Icons.Rounded.Screenshot
         Category.Camera -> Icons.Rounded.PhotoCamera
         Category.Logs -> Icons.AutoMirrored.Rounded.ReceiptLong
+        Category.Recents -> Icons.Rounded.History
     }
 
 val Category.accent: Accent
@@ -104,6 +106,7 @@ val Category.accent: Accent
         Category.Screenshots -> Accent.Pink
         Category.Camera -> Accent.Amber
         Category.Logs -> Accent.Slate
+        Category.Recents -> Accent.Teal
     }
 
 val CategoryRef.icon: ImageVector

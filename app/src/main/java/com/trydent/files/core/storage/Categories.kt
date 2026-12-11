@@ -20,6 +20,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.File
 
+/** How far back Recents looks. */
+const val RECENT_DAYS = 7
+
 enum class Category {
     Downloads, Images, Videos, Audio, Documents, Apps,
     /** Screenshots folders on any volume (Pictures/Screenshots, DCIM/Screenshots). */
@@ -27,7 +30,9 @@ enum class Category {
     /** The camera roll: photos and videos under DCIM, screenshots aside. */
     Camera,
     /** Log files on shared storage, and (with root) the system's log folders (LogFolders). */
-    Logs;
+    Logs,
+    /** Files added or changed in the last [RECENT_DAYS] days, any kind. Off Home until the user adds it. */
+    Recents;
 
     /** Shown as pictures (a grid, opened in the photo viewer) rather than as files. */
     val isGallery: Boolean get() = this == Images || this == Videos || this == Screenshots || this == Camera
@@ -36,6 +41,7 @@ enum class Category {
         get() = when (this) {
             Camera -> "No camera photos found"
             Logs -> "No logs found"
+            Recents -> "Nothing added in the last week"
             else -> "No ${name.lowercase()} found"
         }
 
@@ -160,6 +166,9 @@ object CategoryLayout {
     )
     val defaultKeys = defaults.map { it.name }
 
+    /** Built-in categories that exist but aren't on Home until added (the Add sheet lists them after the defaults). */
+    val optional = listOf(Category.Recents)
+
     /** What Home shows, in order. [order] null: the default; keys of deleted categories are skipped. */
     fun shown(order: List<String>?, custom: List<CustomCategory>, pairs: List<PanePair> = emptyList()): List<CategoryRef> {
         val customs = custom.associateBy { CategoryRef.keyOf(it.id) }
@@ -230,10 +239,23 @@ class CategoryRepository(
         Category.Apps -> "(${MediaStore.MediaColumns.MIME_TYPE}=? OR $dataCol LIKE ?)" to
             arrayOf("application/vnd.android.package-archive", "%.apk")
         Category.Downloads -> inFolders(listOfNotNull(Category.Downloads.folder()), showHidden)
+        Category.Recents -> recents()
         // *.log and *.log.<n> (GLOB is case-sensitive, LIKE isn't); hidden names only when they show.
         Category.Logs -> "format!=? AND ($dataCol LIKE ? OR $dataCol GLOB ?)" +
             (if (showHidden) "" else " AND $dataCol NOT LIKE ?") to
             (arrayOf(FORMAT_FOLDER, "%.log", "*.log.[0-9]*") + if (showHidden) arrayOf<String>() else arrayOf("%/.%"))
+    }
+
+    /**
+     * Files added in the last [RECENT_DAYS] days. Not folders, hidden names or other apps' private folders.
+     * Plain columns only: MediaProvider's strict grammar rejected a CASE expression (the list came back empty),
+     * and it already leaves out trashed and pending items unless asked for them.
+     */
+    private fun recents(): Pair<String, Array<String>> {
+        val since = System.currentTimeMillis() / 1000 - RECENT_DAYS * 86_400L
+        return ("format!=? AND ${MediaStore.MediaColumns.DATE_ADDED}>=? AND $dataCol NOT LIKE ? AND " +
+            "$dataCol NOT LIKE ? AND $dataCol NOT LIKE ?") to
+            arrayOf(FORMAT_FOLDER, since.toString(), "%/.%", "%/Android/data/%", "%/Android/obb/%")
     }
 
     /**

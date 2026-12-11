@@ -279,7 +279,20 @@ fun HomeScreen() {
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
             LargeTopAppBar(
-                title = { Text("Files") },
+                title = {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Files")
+                        Spacer(Modifier.weight(1f))
+                        // Out of the way while editing categories (Done is the only action then).
+                        if (!editing) TextButton(onClick = { nav.push(Route.CategoryList(Category.Recents)) }) {
+                            Text("Recents")
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp))
+                        }
+                    }
+                },
                 // The update pill sits in the empty row above the title.
                 actions = { TransferPill(); com.trydent.files.ui.update.UpdatePill() },
                 scrollBehavior = scroll,

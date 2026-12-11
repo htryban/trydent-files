@@ -263,7 +263,9 @@ fun AppRoot() {
     val suiteType = if (short && windowWidth >= 600.dp) NavigationSuiteType.WideNavigationRailCollapsed
     else NavigationSuiteScaffoldDefaults.navigationSuiteType(adaptive)
     // A full-window overlay (the photo viewer, the audio player) takes Back before the screens do.
-    val viewerOpen = container.viewer.session != null || container.audio.expanded || container.video.active
+    // A viewer window opened from another app owns the players meanwhile (see ViewerActivity).
+    val external = com.trydent.files.ExternalViewing.count > 0
+    val viewerOpen = !external && (container.viewer.session != null || container.audio.expanded || container.video.active)
     val scope = rememberCoroutineScope()
     val isRail = suiteType != NavigationSuiteType.NavigationBar &&
         suiteType != NavigationSuiteType.ShortNavigationBarCompact &&
@@ -283,6 +285,14 @@ fun AppRoot() {
         if (active.tab != Tab.Browse) active.selectTab(Tab.Browse)
         active.push(Route.Backups)
         active.push(Route.BackupHistory(id))
+    }
+    // "Show in folder" from a viewer window opened by another app (MainActivity passes the request on).
+    val show by com.trydent.files.ShowRequest.pending.collectAsState()
+    LaunchedEffect(show) {
+        val req = show ?: return@LaunchedEffect
+        com.trydent.files.ShowRequest.pending.value = null
+        if (active.tab != Tab.Browse) active.selectTab(Tab.Browse)
+        if (req.folder) active.browse(req.location) else active.reveal(req.location)
     }
     // Back from the root manager: check whether the app was allowed there.
     LifecycleResumeEffect(Unit) {
@@ -449,20 +459,20 @@ fun AppRoot() {
         }
 
         // Over everything, the rail and the second pane included.
-        AudioPlayerHost(onShowInFolder = { track ->
+        if (!external) AudioPlayerHost(onShowInFolder = { track ->
             container.audio.expanded = false
             active.reveal(track)
         })
-        PhotoViewerHost(snackbar, toast, onShowInFolder = { picture ->
+        if (!external) PhotoViewerHost(snackbar, toast, onShowInFolder = { picture ->
             container.viewer.close()
             active.reveal(picture)
         })
-        VideoPlayerHost(onShowInFolder = { video ->
+        if (!external) VideoPlayerHost(onShowInFolder = { video ->
             container.video.close()
             active.reveal(video)
         })
         // Over the audio and video players, which cover the main one. The photo viewer has its own.
-        if (container.viewer.session == null && (container.audio.expanded || container.video.active)) {
+        if (!external && container.viewer.session == null && (container.audio.expanded || container.video.active)) {
             DoneToastHost(
                 toast,
                 Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp),

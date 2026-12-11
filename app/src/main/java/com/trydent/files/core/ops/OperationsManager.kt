@@ -10,7 +10,9 @@ import com.trydent.files.core.net.Tailscale
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 import com.trydent.files.core.net.NetProblem
+import com.trydent.files.core.util.FileOpener
 import com.trydent.files.core.util.Zipper
+import java.io.File
 import com.trydent.files.core.vfs.Abortable
 import com.trydent.files.core.vfs.FileItem
 import com.trydent.files.core.vfs.FileSystem
@@ -65,7 +67,12 @@ data class OpProgress(
 data class OpResult(val text: String, val ok: Boolean)
 
 /** Clipboard plus copy/move/delete jobs that outlive any one screen. */
-class OperationsManager(private val fss: FileSystems, private val scope: CoroutineScope, private val context: Context? = null) {
+class OperationsManager(private val fss: FileSystems, private val scope: CoroutineScope, private val context: Context? = null,
+    /** Whether Copy also fills the system clipboard (the user's setting). */
+    private val exportEnabled: () -> Boolean = { false },
+    /** Whether exported clips carry [CLIP_QUIET] (the user's setting; only matters with the LSPosed hook). */
+    private val quietEnabled: () -> Boolean = { false },
+) {
     private val _clipboard = MutableStateFlow<ClipState?>(null)
     val clipboard: StateFlow<ClipState?> = _clipboard.asStateFlow()
 
@@ -316,13 +323,72 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
 
     fun copy(items: List<FileItem>) {
         _clipboard.value = ClipState(items, cut = false)
+        exportToSystem(items)
         done("Copied")
     }
     fun cut(items: List<FileItem>) {
+        // A move inside the app: nothing for other apps, and an earlier copy of ours would now be stale.
         _clipboard.value = ClipState(items, cut = true)
+        exportJob?.cancel()
+        clearSystemClip()
         done("Cut")
     }
-    fun clearClipboard() { _clipboard.value = null }
+    fun clearClipboard() {
+        _clipboard.value = null
+        exportJob?.cancel()
+        clearSystemClip()
+    }
+
+    private var exportJob: Job? = null
+
+    /**
+     * Puts the copied files on the system clipboard as content links so other apps can paste them. Files only;
+     * local files the app can read go as they are, network and cloud files only when small enough to fetch
+     * quietly now ([EXPORT_FETCH_LIMIT]). Root-only paths are left out: no provider of ours can open them.
+     */
+    private fun exportToSystem(items: List<FileItem>) {
+        exportJob?.cancel()
+        val ctx = context ?: return
+        if (!exportEnabled()) return
+        val files = items.filter { !it.isDirectory }.distinctBy { it.location }
+        if (files.isEmpty()) return   // folders only: leave whatever is there
+        exportJob = scope.launch {
+            val clip = withContext(Dispatchers.IO) {
+                val local = ArrayList<java.io.File>()
+                val remote = ArrayList<Pair<FileSystem, FileItem>>()
+                for (item in files) {
+                    val fs = fss.find(item.location.fsId) ?: continue
+                    val f = fs.localPath(item.path)?.let(::File)
+                    if (f != null && f.canRead()) local += f else if (fs.isRemote) remote += fs to item
+                }
+                // Unknown sizes count as over the limit: better no export than a surprise download.
+                val fetchable = remote.isNotEmpty() && remote.all { it.second.size > 0 } &&
+                    remote.sumOf { it.second.size } <= EXPORT_FETCH_LIMIT
+                if (fetchable) for ((fs, item) in remote) {
+                    runCatching { local += FileOpener.readableFile(ctx, fs, item) }.onFailure { if (it is CancellationException) throw it }
+                }
+                FileOpener.clipOf(ctx, local, android.os.PersistableBundle().apply {
+                    putBoolean(CLIP_MARK, true)
+                    putBoolean(EXTRA_IS_SENSITIVE, false)
+                    if (quietEnabled()) putBoolean(CLIP_QUIET, true)
+                })
+            }
+            val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+            // Only while this is still the clipboard's content (a Cut or newer Copy cancels this job).
+            if (clip != null) runCatching { cm.setPrimaryClip(clip) } else clearSystemClip()
+        }
+    }
+
+    /** Clears the system clipboard when it still holds a clip we put there (not something the user copied since). */
+    private fun clearSystemClip() {
+        val ctx = context ?: return
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return
+        runCatching {
+            val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+            // Reading the description doesn't trigger the "pasted from" toast the content would.
+            if (cm.primaryClipDescription?.extras?.getBoolean(CLIP_MARK) == true) cm.clearPrimaryClip()
+        }
+    }
     fun cancel(reason: String? = null) { cancelReason = reason; job?.cancel() }
     fun notifyChanged(location: FsLocation) { _changes.tryEmit(location) }
     fun message(text: String) { _messages.tryEmit(text) }
@@ -738,7 +804,17 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
         return "$stem ($i)$ext"
     }
 
-    private companion object { const val TAG = "TFTransfer" }
+    private companion object {
+        const val TAG = "TFTransfer"
+        /** Network and cloud files are fetched for the system clipboard on Copy only up to this many bytes in all. */
+        const val EXPORT_FETCH_LIMIT = 50L * 1024 * 1024
+        /** Marks the system clip as ours, so it's only cleared when it still is. */
+        const val CLIP_MARK = "com.trydent.files.CLIP"
+        /** Read by xposed/ClipboardHook in System UI: no "Copied" popup for this clip. */
+        const val CLIP_QUIET = "com.trydent.files.QUIET"
+        /** ClipDescription.EXTRA_IS_SENSITIVE (Android 13): keeps the keyboard's clipboard preview unmasked. */
+        const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
+    }
 
     private fun plural(n: Int) = if (n == 1) "1 item" else "$n items"
 }

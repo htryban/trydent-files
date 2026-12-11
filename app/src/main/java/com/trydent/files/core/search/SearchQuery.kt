@@ -20,7 +20,7 @@ data class SearchOrigin(val folder: FsLocation? = null, val type: TypeFilter? = 
             Category.Audio -> SearchOrigin(type = TypeFilter.Audio)
             Category.Documents -> SearchOrigin(type = TypeFilter.Documents)
             Category.Apps -> SearchOrigin(type = TypeFilter.Apps)
-            Category.Logs -> SearchOrigin(scope = SearchScope.Device)
+            Category.Logs, Category.Recents -> SearchOrigin(scope = SearchScope.Device)
         }
     }
 }

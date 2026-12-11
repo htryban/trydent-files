@@ -36,6 +36,9 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -94,6 +97,8 @@ import kotlinx.coroutines.launch
 
 data class CategoryUi(
     val loading: Boolean = true,
+    /** A pull to refresh is listing again (the old files stay on screen meanwhile). */
+    val refreshing: Boolean = false,
     val items: List<FileItem> = emptyList(),
     val selection: Set<String> = emptySet(),
     /** The category folder's own files and subfolders, for the styles that list it like a file explorer. */
@@ -119,15 +124,22 @@ class CategoryViewModel(private val c: AppContainer, private val source: Categor
         }
     }
 
-    fun load() {
+    fun load(pull: Boolean = false) {
         loading?.cancel()
+        if (pull) state.update { it.copy(refreshing = true) }
         loading = viewModelScope.launch {
-            val settings = c.settings.settings.value
-            val items = c.categories.items(source, settings.showHidden)
-            val listing = categoryListing(c.fileSystems, source.ownFolder(), settings.categoryView, settings.showHidden)
-            state.update {
-                val paths = (items + listing.orEmpty()).mapTo(HashSet()) { i -> i.path }
-                it.copy(loading = false, items = items, listing = listing, selection = it.selection.filter { p -> p in paths }.toSet())
+            try {
+                val settings = c.settings.settings.value
+                val items = c.categories.items(source, settings.showHidden)
+                val listing = categoryListing(c.fileSystems, source.ownFolder(), settings.categoryView, settings.showHidden)
+                state.update {
+                    val paths = (items + listing.orEmpty()).mapTo(HashSet()) { i -> i.path }
+                    it.copy(loading = false, refreshing = false, items = items, listing = listing, selection = it.selection.filter { p -> p in paths }.toSet())
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e // a newer load took over and ends the refresh
+            } catch (e: Exception) {
+                state.update { it.copy(loading = false, refreshing = false) }
             }
         }
     }
@@ -196,7 +208,9 @@ private fun CategoryScreen(view: CategoryView) {
     var folderMenu by remember { mutableStateOf(false) }
     var viewMenu by remember { mutableStateOf(false) }
 
-    val style = settings.categoryView
+    // Recents is one newest-first list: grouping it by folder would defeat it.
+    val recents = view.key == "category:Recents"
+    val style = if (recents) CategoryViewStyle.Flat else settings.categoryView
     val ownFolder = view.folders.singleOrNull()
     val usesFolders = style == CategoryViewStyle.Folders || style == CategoryViewStyle.FoldersOnTop
     // Folders: a category with its own folder lists it like a file explorer.
@@ -265,7 +279,7 @@ private fun CategoryScreen(view: CategoryView) {
                         TipIconButton(Icons.Rounded.Delete, "Delete", onClick = { actions.delete = vm.selected(); vm.clear() })
                         SelectionMenu(
                             selected = vm::selected, actions = actions, groupName = view.title, destination = null,
-                            downloads = remember { Category.Downloads.folder() }, onSelectAll = vm::selectAll, onClear = vm::clear,
+                            downloads = remember { Category.Downloads.folder() }, shownFolder = null, onSelectAll = vm::selectAll, onClear = vm::clear,
                         )
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
@@ -300,7 +314,7 @@ private fun CategoryScreen(view: CategoryView) {
                                 }
                             }
                         }
-                        Box {
+                        if (!recents) Box {
                             TipIconButton(Icons.Rounded.ViewAgenda, "Category view", onClick = { viewMenu = true })
                             DropdownMenu(expanded = viewMenu, onDismissRequest = { viewMenu = false }) {
                                 CategoryViewStyle.entries.forEach { st ->
@@ -342,9 +356,9 @@ private fun CategoryScreen(view: CategoryView) {
                     leadingIcon = { Icon(Icons.Rounded.Apps, null, Modifier.size(AssistChipDefaults.IconSize)) },
                 )
             }
-            Box(Modifier.fillMaxSize()) { when {
+            PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = { vm.load(pull = true) }, modifier = Modifier.fillMaxSize()) { when {
                 state.loading || listingMissing -> FileCollectionSkeleton(grid, PaddingValues(bottom = pad.calculateBottomPadding() + 24.dp))
-                empty -> EmptyState(Icons.Rounded.FolderOff, view.emptyText)
+                empty -> EmptyState(Icons.Rounded.FolderOff, view.emptyText, modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()))
                 else -> FadeInIfLate(startedLoading) {
                     val open: (FileItem) -> Unit = {
                         if (it.isDirectory) nav.browse(it.location)

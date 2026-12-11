@@ -28,3 +28,7 @@
 -dontwarn org.openjsse.**
 -keep class org.apache.commons.net.** { *; }
 -dontwarn org.apache.commons.net.**
+
+# LSPosed entry point (META-INF/xposed/java_init.list names it).
+-keep class com.trydent.files.xposed.** { *; }
+-dontwarn io.github.libxposed.**

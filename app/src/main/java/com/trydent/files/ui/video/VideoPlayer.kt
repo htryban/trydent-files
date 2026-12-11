@@ -149,7 +149,6 @@ private fun VideoScreen(player: ExoPlayer, onShowInFolder: (FsLocation) -> Unit)
     var levelStamp by remember { mutableIntStateOf(0) }
     var position by remember { mutableLongStateOf(0L) }
     var bufferedTo by remember { mutableLongStateOf(0L) }
-    var autoRotated by remember { mutableStateOf(false) }
     val originalOrientation = remember(activity) { activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
 
     // System bars hidden, screen awake, and everything put back on close.
@@ -205,16 +204,28 @@ private fun VideoScreen(player: ExoPlayer, onShowInFolder: (FsLocation) -> Unit)
 
     BackHandler(enabled = !inPip) { if (panel.isOpen) panel.close() else v.close() }
 
-    // A wide landscape video on a narrow portrait window (a phone, a folded one) turns the screen.
-    val narrowPortrait by rememberUpdatedState(config.screenWidthDp < 600 && config.screenHeightDp > config.screenWidthDp)
-    LaunchedEffect(v.aspect) {
-        val a = activity ?: return@LaunchedEffect
-        if (v.aspect > 1f && narrowPortrait) {
-            a.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            autoRotated = true
-        } else if (v.aspect in 0.01f..1f && autoRotated) {
-            a.requestedOrientation = originalOrientation
-            autoRotated = false
+    // The player opens the way the phone is held (a landscape video in portrait is letterboxed) and turns
+    // with it. The rotate button locks the other way round; once the phone is physically turned to match,
+    // the lock lets go, so turning back later works again (as in most players).
+    var lockedLandscape by remember { mutableStateOf<Boolean?>(null) }
+    if (activity != null) {
+        DisposableEffect(activity, lockedLandscape) {
+            val want = lockedLandscape
+            val listener = if (want == null) null else object : android.view.OrientationEventListener(activity) {
+                override fun onOrientationChanged(deg: Int) {
+                    if (deg == ORIENTATION_UNKNOWN) return
+                    // Held within 25 degrees of the locked side: hand rotation back to the sensor.
+                    val d = deg % 180
+                    val heldLandscape = d in 65..115
+                    val heldPortrait = d <= 25 || d >= 155
+                    if ((want && heldLandscape) || (!want && heldPortrait)) {
+                        activity.requestedOrientation = originalOrientation
+                        lockedLandscape = null
+                    }
+                }
+            }
+            listener?.takeIf { it.canDetectOrientation() }?.enable()
+            onDispose { listener?.disable() }
         }
     }
 
@@ -490,7 +501,7 @@ private fun VideoScreen(player: ExoPlayer, onShowInFolder: (FsLocation) -> Unit)
                         val landscape = config.screenWidthDp > config.screenHeightDp
                         it.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                         else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                        autoRotated = false
+                        lockedLandscape = !landscape
                     }
                 },
                 onPip = { activity?.let { VideoPip.enter(it, v) } },

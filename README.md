@@ -11,6 +11,13 @@ today. Dropbox and OneDrive are built but not yet tested against real accounts.
 - **Browse** internal storage and other volumes. Copy, move, rename, delete, share, open with,
   and file properties (with permissions when browsing as root).
 - **Categories:** images, videos, audio, documents, downloads and apps (APKs), from MediaStore.
+  **Recents** (files added in the last week) is a button on Home and an optional category.
+- **Open with:** other apps can open videos, photos, audio, PDFs and text files in Trydent's
+  built-in viewers ("Trydent Player", "Trydent Photos" and so on in Android's chooser).
+- **Copy to other apps:** copied files can also be pasted in other apps, like Messages
+  (Settings › Browsing).
+- **Optional LSPosed module:** enable Trydent Files in LSPosed with the System UI scope to hide
+  Android's "Copied" clipboard popup for files copied in the app. Other apps keep theirs.
 - **Sorting:** by name, date, size or type, folders first or mixed. The default is date, newest
   first. Each folder can keep its own order.
 - **Root:** browse the whole file system through a root service (libsu). The app detects the

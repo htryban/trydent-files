@@ -100,6 +100,37 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * The path as the user would type or paste it: the real path on this phone, an smb:// sftp:// ftp:// or
+ * http(s) address for a network connection, else the path within the cloud account.
+ */
+fun pathText(fs: FileSystem?, location: FsLocation): String {
+    val n = (fs as? NetFileSystem)?.connection ?: return location.path
+    val path = location.path.let { if (it == "/") "" else it }
+    return when (n.type) {
+        NetType.WebDav ->
+            com.trydent.files.core.net.webdav.DavUrl.format(n.https, n.host, n.port, n.basePath) + path
+        NetType.Ftp -> {
+            val scheme = if (n.tls == com.trydent.files.core.net.FtpTls.None) "ftp" else "ftps"
+            val user = if (n.username.isNotBlank()) "${n.username}@" else ""
+            val port = if (n.port != n.tls.port) ":${n.port}" else ""
+            "$scheme://$user${n.host}$port$path"
+        }
+        else -> {
+            val scheme = if (n.type == NetType.Smb) "smb" else "sftp"
+            val user = if (n.type == NetType.Sftp && n.username.isNotBlank()) "${n.username}@" else ""
+            val port = if (n.port != n.type.defaultPort) ":${n.port}" else ""
+            val share = if (n.type == NetType.Smb && n.share != null) "/${n.share}" else ""
+            "$scheme://$user${n.host}$port$share$path"
+        }
+    }
+}
+
+/** Puts [text] on the system clipboard. */
+fun copyText(context: Context, label: String, text: String) {
+    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
 /** Which sheet or dialog is showing for the file actions. */
 class FileActionsState {
     var sheet by mutableStateOf<FileItem?>(null)
@@ -345,24 +376,7 @@ fun FileActionsHost(state: FileActionsState, onChanged: () -> Unit, shownFolder:
                 if (fs is NetFileSystem) {
                     SheetAction(Icons.Rounded.Link, "Copy address") {
                         act {
-                            val n = fs.connection
-                            val address = when (n.type) {
-                                NetType.WebDav ->
-                                    com.trydent.files.core.net.webdav.DavUrl.format(n.https, n.host, n.port, n.basePath) + item.path
-                                NetType.Ftp -> {
-                                    val scheme = if (n.tls == com.trydent.files.core.net.FtpTls.None) "ftp" else "ftps"
-                                    val user = if (n.username.isNotBlank()) "${n.username}@" else ""
-                                    val port = if (n.port != n.tls.port) ":${n.port}" else ""
-                                    "$scheme://$user${n.host}$port${item.path}"
-                                }
-                                else -> {
-                                    val scheme = if (n.type == NetType.Smb) "smb" else "sftp"
-                                    val user = if (n.type == NetType.Sftp && n.username.isNotBlank()) "${n.username}@" else ""
-                                    val port = if (n.port != n.type.defaultPort) ":${n.port}" else ""
-                                    val share = if (n.type == NetType.Smb && n.share != null) "/${n.share}" else ""
-                                    "$scheme://$user${n.host}$port$share${item.path}"
-                                }
-                            }
+                            val address = pathText(fs, item.location)
                             context.getSystemService(ClipboardManager::class.java)
                                 .setPrimaryClip(ClipData.newPlainText("address", address))
                         }

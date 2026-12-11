@@ -87,6 +87,8 @@ android {
 }
 
 dependencies {
+    // libxposed API 102 for the optional System UI hook (xposed/ClipboardHook); LSPosed provides it at runtime.
+    compileOnly(files("libs/libxposed-api-102.jar"))
     implementation(libs.androidx.core)
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.splashscreen)

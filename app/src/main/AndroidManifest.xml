@@ -50,6 +50,7 @@
     <application
         android:name=".TrydentApp"
         android:label="Trydent Files"
+        android:description="@string/xposed_description"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/Theme.Trydent.Starting"
@@ -69,6 +70,102 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+
+        <!--
+          "Open with" from other apps: the built-in viewers in a window of their own. One alias per kind,
+          so each reads well in a chooser (name, with "Trydent Files" under it) and can be switched off
+          with its setting (see ViewerEntries). A task of its own, apart from the file browser's.
+        -->
+        <activity
+            android:name=".ViewerActivity"
+            android:exported="false"
+            android:taskAffinity="com.trydent.files.viewer"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
+            android:supportsPictureInPicture="true"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity-alias
+            android:name=".ViewerPhotos"
+            android:targetActivity=".ViewerActivity"
+            android:label="Trydent Photos"
+            android:icon="@mipmap/ic_launcher"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".ViewerVideo"
+            android:targetActivity=".ViewerActivity"
+            android:label="Trydent Player"
+            android:icon="@mipmap/ic_launcher"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".ViewerAudio"
+            android:targetActivity=".ViewerActivity"
+            android:label="Trydent Audio Player"
+            android:icon="@mipmap/ic_launcher"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".ViewerPdf"
+            android:targetActivity=".ViewerActivity"
+            android:label="Trydent PDF Viewer"
+            android:icon="@mipmap/ic_launcher"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".ViewerText"
+            android:targetActivity=".ViewerActivity"
+            android:label="Trydent Text Editor"
+            android:icon="@mipmap/ic_launcher"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="application/x-sh" />
+                <data android:mimeType="application/x-shellscript" />
+                <data android:mimeType="application/javascript" />
+                <data android:mimeType="application/x-yaml" />
+                <data android:mimeType="application/yaml" />
+            </intent-filter>
+        </activity-alias>
 
         <!-- Where the browser sends the user back after signing in to Dropbox or OneDrive. -->
         <activity

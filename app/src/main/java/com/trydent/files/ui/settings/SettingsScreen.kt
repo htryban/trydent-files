@@ -79,6 +79,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.FileCopy
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.Info
@@ -86,6 +87,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LargeTopAppBar
@@ -357,6 +359,23 @@ fun SettingsScreen() {
                 subtitle = "Files and folders starting with a dot",
                 onClick = { c.settings.setShowHidden(!s.showHidden) },
                 trailing = { Switch(checked = s.showHidden, onCheckedChange = c.settings::setShowHidden) },
+            )
+        }
+        entry("Browsing", "Copy files for other apps", "copy clipboard paste messages share email other apps") {
+            GroupRow(
+                "Copy files for other apps", Icons.Rounded.FileCopy, Accent.Orange.tone(),
+                subtitle = "Copied files can also be pasted in other apps, like Messages",
+                onClick = { c.settings.setCopyForOtherApps(!s.copyForOtherApps) },
+                trailing = { Switch(checked = s.copyForOtherApps, onCheckedChange = c.settings::setCopyForOtherApps) },
+            )
+        }
+        entry("Browsing", "Hide the “Copied” popup", "clipboard overlay popup toast copied lsposed system ui") {
+            GroupRow(
+                "Hide the “Copied” popup", Icons.Rounded.VisibilityOff, Accent.Orange.tone(),
+                subtitle = "Android's clipboard popup, for files copied here. Needs LSPosed: enable Trydent Files for System UI",
+                enabled = s.copyForOtherApps,
+                onClick = { c.settings.setQuietCopy(!s.quietCopy) },
+                trailing = { Switch(checked = s.quietCopy, enabled = s.copyForOtherApps, onCheckedChange = c.settings::setQuietCopy) },
             )
         }
         entry("Browsing", "Folders first", "folders top directories sort") {

@@ -4,7 +4,10 @@ import com.trydent.files.ui.components.TipIconButton
 import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
@@ -26,6 +29,7 @@ import com.trydent.files.LocalAppContainer
 import com.trydent.files.core.util.FileOpener
 import com.trydent.files.core.vfs.FileItem
 import com.trydent.files.core.vfs.FsLocation
+import com.trydent.files.ui.LocalNavigator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,16 +51,21 @@ fun SelectionMenu(
     groupName: String,
     destination: FsLocation?,
     downloads: FsLocation?,
+    /** The folder these items are listed in, if they are all from one (so "Show in folder" is only offered elsewhere). */
+    shownFolder: FsLocation?,
     onSelectAll: () -> Unit,
     onClear: () -> Unit,
 ) {
     val c = LocalAppContainer.current
     val context = LocalContext.current
+    val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     var compressing by remember { mutableStateOf<List<FileItem>?>(null) }
     val items = selected()
     val one = items.singleOrNull()
+    // One folder holds them all, and it isn't the one on screen: the items can be shown there.
+    val parent = items.map { it.location.parent }.distinct().singleOrNull()?.takeIf { items.isNotEmpty() && it != shownFolder }
 
     Box {
         TipIconButton(Icons.Rounded.MoreVert, "More", onClick = { open = true })
@@ -78,6 +87,36 @@ fun SelectionMenu(
                     open = false
                     val list = selected(); onClear()
                     scope.launch { shareAsZip(context, c, list, zipName(list, groupName)) }
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(if (one != null) "Copy name" else "Copy names") },
+                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
+                onClick = {
+                    open = false
+                    val list = selected()
+                    copyText(context, "name", list.joinToString("\n") { it.name })
+                    c.ops.done(if (list.size == 1) "Copied name" else "Copied names")
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(if (one != null) "Copy path" else "Copy paths") },
+                leadingIcon = { Icon(Icons.Rounded.Link, null) },
+                onClick = {
+                    open = false
+                    val list = selected()
+                    copyText(context, "path", list.joinToString("\n") { pathText(c.fileSystems.find(it.location.fsId), it.location) })
+                    c.ops.done(if (list.size == 1) "Copied path" else "Copied paths")
+                },
+            )
+            if (parent != null) DropdownMenuItem(
+                text = { Text("Show in folder") },
+                leadingIcon = { Icon(Icons.Rounded.FolderOpen, null) },
+                onClick = {
+                    open = false
+                    val list = selected(); onClear()
+                    // Scrolls to the first and flashes them all.
+                    list.firstOrNull()?.let { nav.reveal(it.location, also = list.drop(1).map { i -> i.location }) }
                 },
             )
             if (one != null) {

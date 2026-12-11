@@ -251,12 +251,14 @@ private fun PhotoViewer(
             val item = current ?: return@AnimatedVisibility
             BottomChrome {
                 ViewerAction(Icons.Rounded.Share, "Share") { scope.launch { shareItems(context, c, listOf(item)) } }
-                if (item.location in editable) ViewerAction(Icons.Rounded.Edit, "Edit") { startEdit(item) }
+                // Pictures read from another app can't be changed or deleted (ContentFileSystem is read-only).
+                val readOnly = item.location.fsId == com.trydent.files.core.vfs.ContentFileSystem.ID
+                if (item.location in editable && !readOnly) ViewerAction(Icons.Rounded.Edit, "Edit") { startEdit(item) }
                 ViewerAction(Icons.AutoMirrored.Rounded.OpenInNew, "Open with") {
                     scope.launch { openItem(context, c, item, chooser = true) }
                 }
                 ViewerAction(Icons.Rounded.Info, "Info") { panel.toggle() }
-                ViewerAction(Icons.Rounded.Delete, "Delete") { deleting = item }
+                if (!readOnly) ViewerAction(Icons.Rounded.Delete, "Delete") { deleting = item }
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp))

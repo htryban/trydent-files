@@ -279,7 +279,9 @@ class TextEditorViewModel(private val c: AppContainer, val location: FsLocation)
                     is TextFiles.Loaded.TooLarge -> Content.TooLarge(r.size)
                     is TextFiles.Loaded.Text -> {
                         applyMeta(r, force)
-                        writable = withContext(Dispatchers.IO) { fs.localPath(location.path)?.let { File(it).canWrite() } ?: true }
+                        writable = withContext(Dispatchers.IO) {
+                            location.fsId != com.trydent.files.core.vfs.ContentFileSystem.ID && (fs.localPath(location.path)?.let { File(it).canWrite() } ?: true)
+                        }
                         val t1 = System.nanoTime()
                         val shown = if (!force) {
                             val win = r.size > TextFiles.fieldEditLimit(Languages.isProse(lang))

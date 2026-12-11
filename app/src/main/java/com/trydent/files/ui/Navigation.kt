@@ -74,7 +74,7 @@ sealed interface Route {
 }
 
 /** Asks the screen of [item]'s folder, in [pane], to scroll to the item and flash it. */
-class RevealRequest(val item: FsLocation, val pane: Int)
+class RevealRequest(val item: FsLocation, val pane: Int, val also: List<FsLocation> = emptyList())
 
 /** What the divider's menu and the debug hooks ask BrowsePanes to do (it owns the layout state). */
 enum class PaneCommand { Menu, Swap }
@@ -257,15 +257,19 @@ class Navigator(private val state: NavState, val pane: Int) {
     }
 
     /** Opens [location]'s folder in this pane and has it scroll to the item and highlight it. */
-    fun reveal(location: FsLocation) {
+    fun reveal(location: FsLocation, also: List<FsLocation> = emptyList()) {
         val folder = location.parent ?: return
-        state.pendingReveal = RevealRequest(location, pane)
+        state.pendingReveal = RevealRequest(location, pane, also)
         browse(folder)
     }
 
     /** The path to scroll to in the screen of [folder] in this pane, if a reveal is waiting for it. */
     fun revealIn(folder: FsLocation): String? =
         state.pendingReveal?.takeIf { it.pane == pane && it.item.parent == folder }?.item?.path
+
+    /** The other paths to flash along with [revealIn]'s, for a reveal of several items. */
+    fun revealAlsoIn(folder: FsLocation): List<String> =
+        state.pendingReveal?.takeIf { it.pane == pane && it.item.parent == folder }?.also?.map { it.path }.orEmpty()
 
     fun clearReveal() { state.pendingReveal = null }
 
