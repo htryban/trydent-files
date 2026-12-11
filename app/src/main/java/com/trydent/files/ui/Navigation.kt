@@ -73,6 +73,8 @@ sealed interface Route {
     @Serializable data class BackupEditor(val planId: String? = null, val template: BackupTemplate? = null) : Route
     /** The past runs of one backup. */
     @Serializable data class BackupHistory(val planId: String) : Route
+    /** Backups running now, live; [planId] is shown even before it starts (just after Run now). */
+    @Serializable data class BackupRunning(val planId: String? = null) : Route
 }
 
 /** Asks the screen of [item]'s folder, in [pane], to scroll to the item and flash it. */

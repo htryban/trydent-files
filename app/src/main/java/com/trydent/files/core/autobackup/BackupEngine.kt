@@ -67,7 +67,12 @@ class BackupEngine(
         val mtime: Long,
         /** The file already at the destination (its path as the server lists it), replaced by this copy. */
         val destExisting: String?,
+        /** Old enough to be deleted from the phone once it is copied ([BackupOptions.keepOnPhoneDays]). */
+        val freeAfter: Boolean = false,
     )
+
+    /** A file on the phone that is in the backup and old enough to go ([BackupOptions.keepOnPhoneDays]). */
+    private class Freeable(val fs: FileSystem, val srcPath: String, val destPath: String, val size: Long, val mtime: Long)
 
     private class Removal(val destPath: String, val rel: String, val isDir: Boolean)
 
@@ -102,6 +107,11 @@ class BackupEngine(
 
     private val todos = ArrayList<Todo>()
     private val removals = ArrayList<Removal>()
+    private val freeable = ArrayList<Freeable>()
+    /** Files last changed before this may be deleted from the phone; 0 = the plan doesn't free up space. */
+    private var freeBefore = 0L
+    private var filesFreed = 0
+    private var bytesFreed = 0L
     private val knownDirs = HashSet<String>()
     private val errors = ArrayList<String>()
     private var errorCount = 0
@@ -117,13 +127,24 @@ class BackupEngine(
     private var lastSave = 0L
     private var sinceSave = 0
     private var setupSaved = false
+    private var runStarted = 0L
+    private var copyStarted = 0L
+    /** The file being copied, and [bytesDone] when it began. */
+    private var curSize = 0L
+    private var curStartBytes = 0L
+    /** Throughput per second while copying, for the live view ([PlanActivity.Copying.perSecond]). */
+    private val perSecond = ArrayDeque<Long>()
+    private var sampleAt = 0L
+    private var sampleBytes = 0L
 
-    /** Download plans: phone paths of files this run added, changed or removed (for the media store). */
+    /** Phone paths of files this run added, changed or removed: by a download, or freed up (for the media store). */
     val changedPaths: List<String> get() = touched.toList()
 
     suspend fun run(plan: BackupPlan, trigger: RunTrigger): BackupRun {
         this.plan = plan
         val started = System.currentTimeMillis()
+        runStarted = started
+        freeBefore = if (plan.offloads) started - plan.options.keepOnPhoneDays * DAY_MS else 0L
         var result = RunResult.Done
         var message: String? = null
         try {
@@ -133,6 +154,7 @@ class BackupEngine(
             DiagLog.i(TAG, "${plan.name}: scanned $filesSeen files, ${todos.size} to copy (${fmtBytes(bytesTotal)}), ${removals.size} to remove")
             copyAll()
             removeGone()
+            freeUp()
             if (!download) writeMarker()
             if (errorCount > 0) result = RunResult.DoneWithErrors
         } catch (e: RunFailed) {
@@ -153,6 +175,8 @@ class BackupEngine(
             filesCopied = filesCopied,
             bytesCopied = bytesCopied,
             filesDeleted = filesDeleted,
+            filesFreed = filesFreed,
+            bytesFreed = bytesFreed,
             errorCount = errorCount,
             errors = errors.toList(),
             message = message,
@@ -230,7 +254,7 @@ class BackupEngine(
         val parts = plan.sources.setup
         if (setup == null || parts.isEmpty() || plan.direction != PlanDirection.Upload) return
         if (!rootGranted) { addError(BackupRules.SETUP_FOLDER, "needs root"); return }
-        setup.capture(parts) { onActivity(PlanActivity.Preparing(it)) }.forEach { addError(BackupRules.SETUP_FOLDER, it) }
+        setup.capture(parts) { onActivity(PlanActivity.Preparing(it, runStarted)) }.forEach { addError(BackupRules.SETUP_FOLDER, it) }
         setupSaved = true
     }
 
@@ -294,7 +318,7 @@ class BackupEngine(
     private suspend fun scanTree(first: DirJob) {
         val stack = ArrayDeque<DirJob>()
         stack.addLast(first)
-        val mirror = plan.options.removed == RemovedFiles.Remove
+        val mirror = plan.mirrors
         while (stack.isNotEmpty()) {
             val job = stack.removeLast()
             currentCoroutineContext().ensureActive()
@@ -369,10 +393,19 @@ class BackupEngine(
             existing.lastModified >= item.lastModified -> { records.put(relPath, item.size, item.lastModified); false }
             else -> true
         }
+        val old = freeBefore > 0 && item.lastModified in 1 until freeBefore && !looksUnfinished(name)
         if (need) {
-            todos += Todo(fs, item.path, destDir, name, relPath, item.size, item.lastModified, existing?.path)
+            todos += Todo(fs, item.path, destDir, name, relPath, item.size, item.lastModified, existing?.path, freeAfter = old)
             bytesTotal += item.size
+        } else if (old && existing != null && existing.size == item.size) {
+            freeable += Freeable(fs, item.path, existing.path, item.size, item.lastModified)
         }
+    }
+
+    /** A file another app is still writing ("clip.MP4.part"): never deleted from the phone. */
+    private fun looksUnfinished(name: String): Boolean {
+        val n = name.lowercase()
+        return UNFINISHED.any { n.endsWith(it) }
     }
 
     /** The destination folder's entries by name; empty when it isn't there. */
@@ -407,11 +440,15 @@ class BackupEngine(
     private suspend fun copyAll() {
         if (todos.isEmpty()) return
         lastSave = System.currentTimeMillis()
+        copyStarted = lastSave
         for (t in todos) {
             currentCoroutineContext().ensureActive()
+            curSize = t.size
+            curStartBytes = bytesDone
             reportCopy(t.rel, force = true)
             try {
-                copyFile(t)
+                val copied = copyFile(t)
+                if (t.freeAfter) freeable += Freeable(t.fs, t.srcPath, copied, t.size, t.mtime)
                 lossStreak = 0
                 filesCopied++
                 bytesCopied += t.size
@@ -434,7 +471,8 @@ class BackupEngine(
         }
     }
 
-    private suspend fun copyFile(t: Todo) {
+    /** Copies one file; returns its path at the destination. */
+    private suspend fun copyFile(t: Todo): String {
         ensureDir(t.destDir)
         val final = child(t.destDir, t.name)
         val part = final + BackupRules.PART_SUFFIX
@@ -454,11 +492,12 @@ class BackupEngine(
             }
         }
         failure?.let { bytesDone = before + t.size; throw it }
-        try {
+        val newPath = try {
             if (t.destExisting != null) destFs.delete(t.destExisting)
-            val newPath = destFs.rename(part, t.name)
-            runCatching { destFs.setModified(newPath, t.mtime) }
-            if (download) touched += paths.canon(FsLocation(destFsId, newPath))
+            destFs.rename(part, t.name).also { newPath ->
+                runCatching { destFs.setModified(newPath, t.mtime) }
+                if (download) touched += paths.canon(FsLocation(destFsId, newPath))
+            }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             runCatching { destFs.delete(part) }
             throw e
@@ -466,6 +505,7 @@ class BackupEngine(
         records.put(t.rel, t.size, t.mtime)
         // Reads that ended short (the file shrank) don't leave the bar behind.
         bytesDone = before + t.size
+        return newPath
     }
 
     private suspend fun transfer(t: Todo, part: String) {
@@ -528,6 +568,40 @@ class BackupEngine(
         }
     }
 
+    /**
+     * Deletes from the phone the files that are old enough and safely in the backup. Each one is checked right
+     * before: the backup's copy is there with the same size, and the phone's file hasn't changed since the scan.
+     * Losing the destination stops it: nothing is deleted that couldn't be checked.
+     */
+    private suspend fun freeUp() {
+        if (freeable.isEmpty()) return
+        DiagLog.i(TAG, "${plan.name}: freeing up ${freeable.size} files older than ${plan.options.keepOnPhoneDays} days")
+        for (f in freeable) {
+            currentCoroutineContext().ensureActive()
+            val there = try { destFs.stat(f.destPath) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                if (destFs.isRemote && isLoss(e)) {
+                    addError(f.srcPath, "kept on the phone: lost the connection to $label"); return
+                }
+                addError(f.srcPath, "kept on the phone: its backup can't be checked (${e.message})"); continue
+            }
+            if (there.isDirectory || there.size != f.size) {
+                addError(f.srcPath, "kept on the phone: its backup isn't the same size"); continue
+            }
+            try {
+                val now = f.fs.stat(f.srcPath)
+                // Changed since the scan: it gets backed up again next time first.
+                if (now.size != f.size || now.lastModified != f.mtime) continue
+                f.fs.delete(f.srcPath)
+                filesFreed++
+                bytesFreed += f.size
+                touched += paths.canon(FsLocation(f.fs.id, f.srcPath))
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                addError(f.srcPath, "couldn't be deleted from the phone: ${e.message}")
+            }
+        }
+        DiagLog.i(TAG, "${plan.name}: freed $filesFreed files, ${fmtBytes(bytesFreed)}")
+    }
+
     /** Remembers what a removal takes away, so the media store drops those files too. */
     private suspend fun noteRemoved(r: Removal) {
         if (!r.isDir) { touched += paths.canon(FsLocation(destFsId, r.destPath)); return }
@@ -584,14 +658,30 @@ class BackupEngine(
         val now = System.currentTimeMillis()
         if (now - lastReport < 150) return
         lastReport = now
-        onActivity(PlanActivity.Scanning(filesSeen))
+        onActivity(PlanActivity.Scanning(filesSeen, runStarted))
     }
 
     private fun reportCopy(current: String?, force: Boolean) {
         val now = System.currentTimeMillis()
         if (!force && now - lastReport < 150) return
         lastReport = now
-        onActivity(PlanActivity.Copying(filesDone, todos.size, bytesDone, bytesTotal, current))
+        if (sampleAt == 0L) { sampleAt = now; sampleBytes = bytesDone }
+        // A second (or more, after a stall) has passed: one value per whole second.
+        while (now - sampleAt >= 1000) {
+            val secs = (now - sampleAt) / 1000
+            val per = (bytesDone - sampleBytes).coerceAtLeast(0) / secs
+            repeat(secs.toInt().coerceAtMost(BackupRules.SPEED_SECONDS)) { perSecond.addLast(per) }
+            while (perSecond.size > BackupRules.SPEED_SECONDS) perSecond.removeFirst()
+            sampleAt += secs * 1000
+            sampleBytes = bytesDone
+        }
+        onActivity(PlanActivity.Copying(
+            filesDone, todos.size, bytesDone, bytesTotal, current,
+            startedAt = runStarted, copyStartedAt = copyStarted,
+            currentSize = curSize, currentDone = (bytesDone - curStartBytes).coerceIn(0, curSize.coerceAtLeast(0)),
+            filesChecked = filesSeen, errorCount = errorCount,
+            perSecond = perSecond.toList(),
+        ))
     }
 
     private fun join(rel: String, name: String) = if (rel.isEmpty()) name else "$rel/$name"
@@ -606,6 +696,9 @@ class BackupEngine(
 
     companion object {
         private const val TAG = "TFBackup"
+        private const val DAY_MS = 24L * 60 * 60 * 1000
+        /** Names of files still being written by other apps. */
+        private val UNFINISHED = listOf(".part", ".partial", ".crdownload", ".download", ".tmp", ".tfpart")
         private const val BUFFER = 256 * 1024
         private const val MAX_NOTED = 5000
 

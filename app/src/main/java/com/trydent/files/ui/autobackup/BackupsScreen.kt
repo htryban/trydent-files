@@ -131,7 +131,7 @@ fun BackupsScreen() {
     }
 
     fun runNow(plan: BackupPlan) {
-        if (isMetered(context)) meteredFor = plan else c.backups.runNow(plan.id)
+        if (isMetered(context)) meteredFor = plan else { c.backups.runNow(plan.id); nav.push(Route.BackupRunning(plan.id)) }
     }
 
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
@@ -199,6 +199,7 @@ fun BackupsScreen() {
                         onOpen = { nav.push(Route.BackupEditor(planId = plan.id)) },
                         onRunNow = { runNow(plan) },
                         onHistory = { nav.push(Route.BackupHistory(plan.id)) },
+                        onDetails = { nav.push(Route.BackupRunning(plan.id)) },
                     )
                 }
             }
@@ -217,7 +218,7 @@ fun BackupsScreen() {
             onDismissRequest = { meteredFor = null },
             title = { Text("You're on mobile data") },
             text = { Text("This backup could use a lot of data. Back up now anyway?") },
-            confirmButton = { TextButton(onClick = { meteredFor = null; c.backups.runNow(plan.id) }) { Text("Back up now") } },
+            confirmButton = { TextButton(onClick = { meteredFor = null; c.backups.runNow(plan.id); nav.push(Route.BackupRunning(plan.id)) }) { Text("Back up now") } },
             dismissButton = { TextButton(onClick = { meteredFor = null }) { Text("Cancel") } },
         )
     }
@@ -250,6 +251,8 @@ private fun PlanCard(
     onOpen: () -> Unit,
     onRunNow: () -> Unit,
     onHistory: () -> Unit,
+    /** The live view of this run. */
+    onDetails: () -> Unit,
 ) {
     val c = LocalAppContainer.current
     val scope = rememberCoroutineScope()
@@ -348,8 +351,10 @@ private fun PlanCard(
             val scheduled = plan.enabled && plan.schedule.kind != com.trydent.files.core.autobackup.ScheduleKind.Manual
             FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 // Waiting isn't running: Run now starts it at once, Skip drops this run.
-                if (busy && !waiting) OutlinedButton(onClick = { c.backups.cancel(plan.id) }) { Text("Cancel") }
-                else FilledTonalButton(onClick = onRunNow) { Text("Run now") }
+                if (busy && !waiting) {
+                    FilledTonalButton(onClick = onDetails) { Text("Details") }
+                    OutlinedButton(onClick = { c.backups.cancel(plan.id) }) { Text("Cancel") }
+                } else FilledTonalButton(onClick = onRunNow) { Text("Run now") }
                 TextButton(onClick = onHistory) { Text("History") }
                 if (scheduled) when {
                     waiting || (!busy && held != null) -> TextButton(onClick = { c.backups.skip(plan.id) }) { Text("Skip this run") }

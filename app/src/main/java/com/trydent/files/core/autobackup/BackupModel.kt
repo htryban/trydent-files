@@ -139,7 +139,21 @@ data class BackupOptions(
     val waitForSwiftBackup: Boolean = false,
     /** A notification when a backup finishes fine (problems always notify). */
     val notifyDone: Boolean = false,
+    /**
+     * Free up space: once a file is in the backup (checked there, same size) and was last changed more than this
+     * many days ago, delete it from the phone. 0 = never. Upload plans of picked folders only (see [offloads]);
+     * the backup then always keeps what the phone no longer has.
+     */
+    val keepOnPhoneDays: Int = 0,
 )
+
+/** Whether this plan deletes backed-up files from the phone after [BackupOptions.keepOnPhoneDays]. Never for the whole phone. */
+val BackupPlan.offloads: Boolean
+    get() = direction == PlanDirection.Upload && !sources.wholeDevice && sources.folders.isNotEmpty() && options.keepOnPhoneDays > 0
+
+/** Mirrors: removes from the backup what is gone from the source. Never while the plan frees up space on the phone. */
+val BackupPlan.mirrors: Boolean
+    get() = options.removed == RemovedFiles.Remove && !offloads
 
 /** Starting points offered when making a new plan. */
 @Serializable
@@ -171,6 +185,9 @@ data class BackupRun(
     val bytesCopied: Long = 0,
     /** Files removed from the backup ([RemovedFiles.Remove]). */
     val filesDeleted: Int = 0,
+    /** Files deleted from the phone after they were safely in the backup ([BackupOptions.keepOnPhoneDays]). */
+    val filesFreed: Int = 0,
+    val bytesFreed: Long = 0,
     val errorCount: Int = 0,
     /** The first errors, "path: message", at most [BackupRules.MAX_ERRORS_KEPT]. */
     val errors: List<String> = emptyList(),
@@ -199,15 +216,26 @@ sealed interface PlanActivity {
      */
     data class Waiting(val reason: String, val retryAt: Long = 0) : PlanActivity
     /** Getting ready before the scan: "Saving phone setup: root modules"... */
-    data class Preparing(val what: String) : PlanActivity
+    data class Preparing(val what: String, val startedAt: Long = 0) : PlanActivity
     /** Walking the sources and comparing them with the backup. */
-    data class Scanning(val filesSeen: Int) : PlanActivity
+    data class Scanning(val filesSeen: Int, val startedAt: Long = 0) : PlanActivity
     data class Copying(
         val filesDone: Int,
         val filesTotal: Int,
         val bytesDone: Long,
         val bytesTotal: Long,
+        /** The file being copied, relative to the source ("Normal/20261210_0042_CAM.MP4"). */
         val current: String?,
+        /** When the run began, and when copying began (after the scan). */
+        val startedAt: Long = 0,
+        val copyStartedAt: Long = 0,
+        /** The current file's size and how much of it is sent. */
+        val currentSize: Long = 0,
+        val currentDone: Long = 0,
+        val filesChecked: Int = 0,
+        val errorCount: Int = 0,
+        /** Bytes sent in each of the last seconds of copying, oldest first (at most [BackupRules.SPEED_SECONDS]). */
+        val perSecond: List<Long> = emptyList(),
     ) : PlanActivity
 }
 
@@ -255,6 +283,8 @@ object BackupRules {
     val junkPrefixes = listOf(".trashed-", ".pending-")
     /** Unfinished uploads are written under this suffix, then renamed. */
     const val PART_SUFFIX = ".tfpart"
+    /** Seconds of throughput a running copy keeps for the live view's graph. */
+    const val SPEED_SECONDS = 120
     /** The folder in a backup (and in the plan's private staging folder) that holds the phone setup. */
     const val SETUP_FOLDER = "Phone setup"
     /** MainActivity extra (a plan id): a backup notification was tapped; open that plan's history. */

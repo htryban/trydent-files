@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Schedule
+import com.trydent.files.core.util.Format
 import com.trydent.files.core.diag.DiagLog
 import com.trydent.files.core.vfs.FsLocation
 import com.trydent.files.core.vfs.LocalFileSystem
@@ -144,6 +145,7 @@ private fun RunRow(run: BackupRun, now: Long, is24: Boolean, shape: androidx.com
     } else buildList {
         add(copiedText(run) + " copied")
         if (run.filesDeleted > 0) add("${count(run.filesDeleted)} removed")
+        if (run.filesFreed > 0) add("${count(run.filesFreed)} freed from the phone, ${Format.size(run.bytesFreed)}")
         add("${count(run.filesChecked)} checked")
     }.joinToString(" · ")
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = shape, modifier = Modifier.fillMaxWidth()) {

@@ -5,7 +5,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -13,9 +16,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -37,7 +42,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.trydent.files.LocalAppContainer
+import com.trydent.files.ui.components.GroupCard
 import com.trydent.files.ui.components.GroupRow
+import com.trydent.files.ui.components.tone
+import com.trydent.files.ui.theme.Accent
 import com.trydent.files.ui.components.primaryTone
 import com.trydent.files.ui.theme.Tone
 import kotlinx.coroutines.launch
@@ -150,3 +158,43 @@ fun AddWifiDialog(have: List<String>, onDismiss: () -> Unit, onAdd: (String) -> 
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
+
+/** Day counts offered for keeping files on the phone. */
+private val KEEP_DAYS = listOf(1, 3, 7, 14, 30, 90)
+
+/**
+ * "Free up space on the phone": once a file is in the backup and older than [days], it is deleted from the phone.
+ * [days] 0 = off; [onChange] gets the new count (0 to turn it off).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FreeUpOptions(days: Int, onChange: (Int) -> Unit) {
+    GroupCard {
+        SwitchRow(
+            "Free up space on the phone", Icons.Rounded.CleaningServices, Accent.Teal.tone(), days > 0,
+            { on -> onChange(if (on) 7 else 0) },
+            subtitle = if (days > 0)
+                "Deletes files once they're backed up and older than ${daysText(days)}"
+            else "Move files to the backup instead of keeping them on the phone too",
+        )
+    }
+    if (days > 0) {
+        Text(
+            "Keep on the phone for",
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp, top = 12.dp),
+        )
+        FlowRow(Modifier.padding(top = 4.dp, start = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            (KEEP_DAYS + days).distinct().sorted().forEach { d ->
+                FilterChip(selected = d == days, onClick = { onChange(d) }, label = { Text(daysText(d)) })
+            }
+        }
+        Text(
+            "Counted from when each file was last changed. A file is only deleted after its copy in the backup is checked.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp, top = 4.dp),
+        )
+    }
+}
+
+private fun daysText(d: Int) = if (d == 1) "1 day" else "$d days"

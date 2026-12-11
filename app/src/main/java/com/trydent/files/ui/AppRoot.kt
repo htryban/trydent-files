@@ -288,7 +288,11 @@ fun AppRoot() {
             if (active.tab != Tab.Browse) active.selectTab(Tab.Browse)
             active.push(Route.Backups)
         }
-        active.push(Route.BackupHistory(id))
+        // A running backup's notification opens it live; the others its history.
+        val a = container.backups.status.value[id]?.activity
+        val running = a is com.trydent.files.core.autobackup.PlanActivity.Preparing ||
+            a is com.trydent.files.core.autobackup.PlanActivity.Scanning || a is com.trydent.files.core.autobackup.PlanActivity.Copying
+        active.push(if (running) Route.BackupRunning(id) else Route.BackupHistory(id))
     }
     // "Show in folder" from a viewer window opened by another app (MainActivity passes the request on).
     val show by com.trydent.files.ShowRequest.pending.collectAsState()
@@ -1058,6 +1062,7 @@ private fun Pane(nav: NavState, tab: Tab, pane: Int, backEnabled: Boolean, corne
                 entry<Route.Backups> { ScreenFrame { BackupsScreen() } }
                 entry<Route.BackupEditor> { ScreenFrame { BackupEditorScreen(it.planId, it.template) } }
                 entry<Route.BackupHistory> { ScreenFrame { BackupHistoryScreen(it.planId) } }
+                entry<Route.BackupRunning> { ScreenFrame { com.trydent.files.ui.autobackup.BackupRunScreen(it.planId) } }
                 entry<Route.AppLogs> { ScreenFrame { AppLogsScreen() } }
                 entry<Route.AppLogFiles> { ScreenFrame { AppLogFilesScreen(it.pkg) } }
             },

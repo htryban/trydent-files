@@ -273,17 +273,17 @@ class BackupManager(
         awaitRoot()
         refreshVolumes()
         val engine = BackupEngine(fileSystems, BackupPaths(storage.primaryPath, volumes), store.records(id), root.isGranted, { act -> report(id, act) }, PhoneSetup(root, store.setupDir(id)))
-        setActivity(id, PlanActivity.Scanning(0))
+        setActivity(id, PlanActivity.Scanning(0, System.currentTimeMillis()))
         val download = plan.direction == PlanDirection.Download
         DiagLog.i(TAG, "${plan.name}: start (${trigger.name}) ${if (download) "from" else "to"} ${destinationLabel(plan)}")
         val run = engine.run(plan, trigger)
         DiagLog.i(TAG, "${plan.name}: ${run.result} checked=${run.filesChecked} copied=${run.filesCopied} bytes=${run.bytesCopied} " +
-            "deleted=${run.filesDeleted} errors=${run.errorCount}${run.message?.let { " ($it)" } ?: ""}")
+            "deleted=${run.filesDeleted} freed=${run.filesFreed}/${run.bytesFreed} errors=${run.errorCount}${run.message?.let { " ($it)" } ?: ""}")
         withContext(NonCancellable + Dispatchers.IO) {
             val current = plan(id) ?: plan
             recordRun(current, run)
             plan.destination?.let { ops.notifyChanged(it) }
-            if (download) runCatching { MediaScan.scan(context, engine.changedPaths) }
+            if (download || run.filesFreed > 0) runCatching { MediaScan.scan(context, engine.changedPaths) }
             if (!inline) scheduler.scheduleNext(current, due ?: 0)
         }
     }

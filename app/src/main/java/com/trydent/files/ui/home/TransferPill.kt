@@ -244,7 +244,7 @@ private fun TransferSheet(onDismiss: () -> Unit) {
                             TextButton(onClick = {
                                 onDismiss()
                                 if (nav.tab != Tab.Browse) nav.selectTab(Tab.Browse)
-                                nav.push(Route.BackupHistory(r.planId))
+                                nav.push(Route.BackupRunning(r.planId))
                             }) { Text("Details") }
                         }
                         TextButton(onClick = { if (r.planId != null) c.backups.cancel(r.planId) else c.ops.cancel() }) { Text("Cancel") }

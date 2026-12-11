@@ -150,8 +150,8 @@ fun lastRunText(run: BackupRun, now: Long, is24: Boolean): String {
     val at = whenText(run.endedAt, now, is24)
     return when (run.result) {
         RunResult.Done ->
-            if (run.filesCopied == 0 && run.filesDeleted == 0) "Up to date · $at" else "Last: $at · ${copiedText(run)}"
-        RunResult.DoneWithErrors -> "Last: $at · ${copiedText(run)}, ${run.errorCount} ${if (run.errorCount == 1) "error" else "errors"}"
+            (if (run.filesCopied == 0 && run.filesDeleted == 0) "Up to date · $at" else "Last: $at · ${copiedText(run)}") + freedText(run)
+        RunResult.DoneWithErrors -> "Last: $at · ${copiedText(run)}, ${run.errorCount} ${if (run.errorCount == 1) "error" else "errors"}" + freedText(run)
         RunResult.Failed -> "Failed $at" + run.message?.let { ": $it" }.orEmpty()
         RunResult.Cancelled -> "Stopped $at"
         RunResult.Skipped -> if (run.errorCount > 0) "Skipped $at after ${triesText(run.errorCount)}" else "Skipped $at" + run.message?.let { ": $it" }.orEmpty()
@@ -159,6 +159,9 @@ fun lastRunText(run: BackupRun, now: Long, is24: Boolean): String {
         RunResult.Retried -> "Started late $at after ${triesText(run.errorCount)}"
     }
 }
+
+/** " · freed 3.2 GB", or nothing when the run deleted nothing from the phone. */
+fun freedText(run: BackupRun) = if (run.filesFreed > 0) " · freed ${Format.size(run.bytesFreed)}" else ""
 
 fun triesText(n: Int) = if (n == 1) "1 failed try" else "${count(n)} failed tries"
 

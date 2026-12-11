@@ -92,9 +92,10 @@ object BackupNotifications {
             RunResult.Failed -> "$noun didn't finish: ${run.message ?: "something went wrong"}"
             RunResult.DoneWithErrors -> "$noun finished with ${run.errorCount} problem${if (run.errorCount == 1) "" else "s"}"
             RunResult.Done -> if (plan.options.notifyDone) {
-                if (run.filesCopied == 0) "$noun finished: nothing new"
+                (if (run.filesCopied == 0) "$noun finished: nothing new"
                 else "${if (dl) "Downloaded" else "Backed up"} ${NumberFormat.getIntegerInstance().format(run.filesCopied)} file${if (run.filesCopied == 1) "" else "s"}, " +
-                    Formatter.formatFileSize(context, run.bytesCopied)
+                    Formatter.formatFileSize(context, run.bytesCopied)) +
+                    (if (run.filesFreed > 0) ". Freed ${Formatter.formatFileSize(context, run.bytesFreed)} on the phone" else "")
             } else null
             RunResult.Retrying -> "$noun hasn't started: ${run.message ?: "the destination didn't answer"}. It keeps trying while its conditions hold."
             RunResult.Cancelled, RunResult.Skipped, RunResult.Retried -> null

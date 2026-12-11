@@ -157,6 +157,9 @@ private fun BackupEditorContent(planId: String?, template: BackupTemplate?, exis
     var deleting by rememberSaveable { mutableStateOf(false) }
     var pickingFolders by rememberSaveable { mutableStateOf(false) }
     var pickingExcluded by rememberSaveable { mutableStateOf(false) }
+    // A folder (or left-out folder) being changed in place: its index, -1 when none.
+    var editingFolder by rememberSaveable { mutableStateOf(-1) }
+    var editingExcluded by rememberSaveable { mutableStateOf(-1) }
     var pickingDestination by rememberSaveable { mutableStateOf(false) }
     var pickingTime by rememberSaveable { mutableStateOf(false) }
     var addingWifi by rememberSaveable { mutableStateOf(false) }
@@ -232,9 +235,10 @@ private fun BackupEditorContent(planId: String?, template: BackupTemplate?, exis
             if (!src.wholeDevice) {
                 Spacer(Modifier.height(12.dp))
                 GroupCard {
-                    src.folders.forEach { f ->
+                    src.folders.forEachIndexed { i, f ->
                         GroupRow(
                             f.name, Icons.Rounded.Folder, primaryTone(), subtitle = f.displayPath(volumes),
+                            onClick = { editingFolder = i },
                             trailing = {
                                 IconButton(onClick = { update { it.copy(sources = it.sources.copy(folders = it.sources.folders - f)) } }) {
                                     Icon(Icons.Rounded.Close, "Remove ${f.name}")
@@ -261,9 +265,10 @@ private fun BackupEditorContent(planId: String?, template: BackupTemplate?, exis
             Spacer(Modifier.height(12.dp))
             Text("Leave out", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 8.dp, bottom = 8.dp))
             GroupCard {
-                src.excluded.forEach { f ->
+                src.excluded.forEachIndexed { i, f ->
                     GroupRow(
                         f.name, Icons.Rounded.FolderOff, Accent.Red.tone(), subtitle = f.displayPath(volumes),
+                        onClick = { editingExcluded = i },
                         trailing = {
                             IconButton(onClick = { update { it.copy(sources = it.sources.copy(excluded = it.sources.excluded - f)) } }) {
                                 Icon(Icons.Rounded.Close, "Remove ${f.name}")
@@ -414,12 +419,23 @@ private fun BackupEditorContent(planId: String?, template: BackupTemplate?, exis
             // 6. Options
             SectionHeader("Options")
             val opt = draft.options
-            if (download) DownloadRemovedOptions(draft, volumes, primary, ::update) else GroupCard {
-                RadioRow("Keep files deleted from the phone", Icons.Rounded.Restore, Accent.Green.tone(), opt.removed == RemovedFiles.Keep,
-                    { update { it.copy(options = it.options.copy(removed = RemovedFiles.Keep)) } })
-                RadioRow("Delete them from the backup too", Icons.Rounded.DeleteSweep, Accent.Red.tone(), opt.removed == RemovedFiles.Remove,
-                    { update { it.copy(options = it.options.copy(removed = RemovedFiles.Remove)) } },
-                    subtitle = "Mirrors the phone. A file deleted by mistake goes from both.")
+            if (download) DownloadRemovedOptions(draft, volumes, primary, ::update) else {
+                // Freeing up space deletes from the phone, so it is only offered for picked folders, never the whole phone.
+                val canFree = !src.wholeDevice && src.folders.isNotEmpty()
+                if (canFree) {
+                    FreeUpOptions(opt.keepOnPhoneDays) { days ->
+                        // The backup has to keep what the phone lets go: never a mirror while freeing up.
+                        update { it.copy(options = it.options.copy(keepOnPhoneDays = days, removed = if (days > 0) RemovedFiles.Keep else it.options.removed)) }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (!(canFree && opt.keepOnPhoneDays > 0)) GroupCard {
+                    RadioRow("Keep files deleted from the phone", Icons.Rounded.Restore, Accent.Green.tone(), opt.removed == RemovedFiles.Keep,
+                        { update { it.copy(options = it.options.copy(removed = RemovedFiles.Keep)) } })
+                    RadioRow("Delete them from the backup too", Icons.Rounded.DeleteSweep, Accent.Red.tone(), opt.removed == RemovedFiles.Remove,
+                        { update { it.copy(options = it.options.copy(removed = RemovedFiles.Remove)) } },
+                        subtitle = "Mirrors the phone. A file deleted by mistake goes from both.")
+                }
             }
             Spacer(Modifier.height(12.dp))
             GroupCard {
@@ -454,7 +470,7 @@ private fun BackupEditorContent(planId: String?, template: BackupTemplate?, exis
                 Spacer(Modifier.height(24.dp))
                 GroupCard {
                     GroupRow("Run now", Icons.Rounded.PlayArrow, Accent.Green.tone(), onClick = {
-                        if (dirty) c.ops.message("Save your changes first") else c.backups.runNow(existing.id)
+                        if (dirty) c.ops.message("Save your changes first") else { c.backups.runNow(existing.id); nav.push(Route.BackupRunning(existing.id)) }
                     })
                     GroupRow("History", Icons.Rounded.History, Accent.Slate.tone(), onClick = { nav.push(Route.BackupHistory(existing.id)) })
                     GroupRow(if (download) "Delete download" else "Delete backup", Icons.Rounded.Delete, Accent.Red.tone(), onClick = { deleting = true })
@@ -468,6 +484,39 @@ private fun BackupEditorContent(planId: String?, template: BackupTemplate?, exis
         onDismiss = { pickingFolders = false },
         onDone = { picked -> pickingFolders = false; update { it.copy(sources = it.sources.copy(folders = picked)) } },
     )
+    // Tapping a folder opens the picker inside it, with it picked: Done keeps it, or pick another (a subfolder) instead.
+    src.folders.getOrNull(editingFolder)?.let { f ->
+        FolderPickerDialog(
+            initial = listOf(f), single = true, start = f,
+            onDismiss = { editingFolder = -1 },
+            onDone = { picked ->
+                val i = editingFolder
+                editingFolder = -1
+                val new = picked.singleOrNull() ?: return@FolderPickerDialog
+                update { d ->
+                    val list = d.sources.folders.toMutableList()
+                    if (i in list.indices) list[i] = new
+                    d.copy(sources = d.sources.copy(folders = list.distinct()))
+                }
+            },
+        )
+    }
+    src.excluded.getOrNull(editingExcluded)?.let { f ->
+        FolderPickerDialog(
+            initial = listOf(f), single = true, start = f,
+            onDismiss = { editingExcluded = -1 },
+            onDone = { picked ->
+                val i = editingExcluded
+                editingExcluded = -1
+                val new = picked.singleOrNull() ?: return@FolderPickerDialog
+                update { d ->
+                    val list = d.sources.excluded.toMutableList()
+                    if (i in list.indices) list[i] = new
+                    d.copy(sources = d.sources.copy(excluded = list.distinct()))
+                }
+            },
+        )
+    }
     if (pickingExcluded) FolderPickerDialog(
         initial = src.excluded,
         start = if (src.wholeDevice) null else src.folders.firstOrNull(),
