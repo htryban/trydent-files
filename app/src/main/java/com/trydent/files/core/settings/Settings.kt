@@ -117,6 +117,8 @@ data class AppSettings(
     val startFolder: FsLocation? = null,
     /** A light tick under the finger when switching tabs. */
     val navHaptics: Boolean = true,
+    /** A Backups tab in the navigation bar: null = automatic (shown once a backup exists), else the user's choice. */
+    val backupsTab: Boolean? = null,
     /** Set once these are the stored values, not the defaults a screen sees before DataStore has loaded. */
     val loaded: Boolean = false,
     /** Pictures open in the app's own viewer (otherwise in another app). */
@@ -184,6 +186,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val panePairs = stringPreferencesKey("pane_pairs")
         val startFolder = stringPreferencesKey("start_folder")
         val navHaptics = booleanPreferencesKey("nav_haptics")
+        val backupsTab = booleanPreferencesKey("backups_tab")
         val builtInViewer = booleanPreferencesKey("builtin_viewer")
         val textEditor = booleanPreferencesKey("text_editor")
         val textWrap = booleanPreferencesKey("text_wrap")
@@ -254,6 +257,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         panePairs = panePairs(),
         startFolder = this[K.startFolder]?.let(SearchExclusions::decode),
         navHaptics = this[K.navHaptics] ?: true,
+        backupsTab = this[K.backupsTab],
         loaded = true,
         builtInViewer = this[K.builtInViewer] ?: true,
         textEditor = this[K.textEditor] ?: true,
@@ -308,6 +312,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     fun setPanesSwapped(v: Boolean) = set { it[K.panesSwapped] = v }
     fun setPaneSplit(v: Float) = set { it[K.paneSplit] = v }
     fun setNavHaptics(v: Boolean) = set { it[K.navHaptics] = v }
+    fun setBackupsTab(v: Boolean) = set { it[K.backupsTab] = v }
     fun setAutoUpdateCheck(v: Boolean) = set { it[K.autoUpdateCheck] = v }
     fun setUpdatePrereleases(v: Boolean) = set { it[K.updatePrereleases] = v }
     fun setStartFolder(loc: FsLocation?) = set { if (loc == null) it.remove(K.startFolder) else it[K.startFolder] = SearchExclusions.encode(loc) }

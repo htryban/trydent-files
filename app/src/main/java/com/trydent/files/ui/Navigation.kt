@@ -1,9 +1,11 @@
 package com.trydent.files.ui
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Settings
@@ -88,6 +90,8 @@ enum class PaneSide { Left, Right, Above, Below }
 enum class Tab(val label: String, val icon: ImageVector, val selectedIcon: ImageVector, val root: Route) {
     Browse("Browse", Icons.Outlined.Folder, Icons.Rounded.Folder, Route.Home),
     Network("Network", Icons.Outlined.Cloud, Icons.Rounded.Cloud, Route.Network),
+    /** Shown only when [NavState.backupsTab] says so (Settings › Appearance, or automatically once a backup exists). */
+    Backups("Backups", Icons.Outlined.Backup, Icons.Rounded.Backup, Route.Backups),
     Settings("Settings", Icons.Outlined.Settings, Icons.Rounded.Settings, Route.Settings),
 }
 
@@ -103,6 +107,8 @@ class NavState(
     activePane: Int,
 ) {
     var tab by mutableStateOf(tab)
+    /** The Backups tab is in the navigation bar (set by AppRoot from the setting and the plans). */
+    var backupsTab by mutableStateOf(false)
     var activePane by mutableIntStateOf(activePane)
     /** True while both Browse panes are on screen (set by the layout). */
     var dual by mutableStateOf(false)
@@ -217,6 +223,18 @@ class Navigator(private val state: NavState, val pane: Int) {
 
     fun push(route: Route) { stack.add(route) }
 
+    /** Backups: its own tab when that is shown (back at its start), else pushed onto this stack. */
+    fun openBackups() {
+        if (state.backupsTab) {
+            val s = state.stack(Tab.Backups, 0)
+            while (s.size > 1) s.removeAt(s.lastIndex)
+            state.tab = Tab.Backups
+        } else push(Route.Backups)
+    }
+
+    /** This screen is the first of its stack (a tab's start): no back arrow. */
+    val atRoot: Boolean get() = stack.size <= 1
+
     /** Settings at its start, scrolled to [section]. */
     fun openSettings(section: String) {
         val s = state.stack(Tab.Settings, pane)
@@ -324,7 +342,7 @@ fun Navigator.debugCommand(cmd: String, state: NavState) {
         "modzips" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.ModuleZips) }
         "modzip" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.ModuleZipVersions(FsLocation(LocalFileSystem.ID, arg))) }
         "storagemap" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.StorageMap) }
-        "backups" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.Backups) }
+        "backups" -> { if (state.backupsTab) openBackups() else { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.Backups) } }
         "backupnew" -> BackupTemplate.entries.firstOrNull { it.name.equals(arg, true) }?.let {
             if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.BackupEditor(template = it))
         }

@@ -21,6 +21,12 @@ import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Schedule
+import com.trydent.files.core.diag.DiagLog
+import com.trydent.files.core.vfs.FsLocation
+import com.trydent.files.core.vfs.LocalFileSystem
+import com.trydent.files.ui.Route
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -78,6 +84,14 @@ fun BackupHistoryScreen(planId: String) {
                     }
                 },
                 navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
+                actions = {
+                    // The app's own log: every backup decision and connection problem, kept for weeks.
+                    TipIconButton(Icons.Rounded.Description, "Backup log", onClick = {
+                        val f = DiagLog.file
+                        if (f == null || !f.exists()) c.ops.message("Nothing logged yet")
+                        else nav.push(Route.TextEditor(FsLocation(LocalFileSystem.ID, f.absolutePath)))
+                    })
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
             )
         },
@@ -111,10 +125,23 @@ private fun RunRow(run: BackupRun, now: Long, is24: Boolean, shape: androidx.com
         RunResult.Failed -> Icons.Rounded.Error to MaterialTheme.colorScheme.error
         RunResult.Cancelled -> Icons.Rounded.Block to MaterialTheme.colorScheme.onSurfaceVariant
         RunResult.Skipped -> Icons.Rounded.SkipNext to MaterialTheme.colorScheme.onSurfaceVariant
+        RunResult.Retrying -> Icons.Rounded.Schedule to MaterialTheme.colorScheme.error
+        RunResult.Retried -> Icons.Rounded.Schedule to MaterialTheme.colorScheme.tertiary
     }
-    val title = whenText(run.startedAt, now, is24) + " · took " + durationText((run.endedAt - run.startedAt).coerceAtLeast(0)) +
+    // Entries that count failed tries (a skipped or cancelled one may close them too).
+    val tries = run.result == RunResult.Retrying || run.result == RunResult.Retried ||
+        (run.result != RunResult.Failed && run.filesChecked == 0 && run.errorCount > 0 && run.errors.isNotEmpty())
+    val title = if (tries) whenText(run.startedAt, now, is24) + " · Scheduled"
+    else whenText(run.startedAt, now, is24) + " · took " + durationText((run.endedAt - run.startedAt).coerceAtLeast(0)) +
         " · " + if (run.trigger == RunTrigger.Manual) "Manual" else "Scheduled"
-    val counts = buildList {
+    val counts = if (tries) {
+        triesText(run.errorCount) + when (run.result) {
+            RunResult.Retrying -> ", last ${whenText(run.endedAt, now, is24)} · still trying"
+            RunResult.Retried -> " · then it started ${whenText(run.endedAt, now, is24)}"
+            RunResult.Skipped -> " · then skipped ${whenText(run.endedAt, now, is24)}"
+            else -> " · then stopped ${whenText(run.endedAt, now, is24)}"
+        }
+    } else buildList {
         add(copiedText(run) + " copied")
         if (run.filesDeleted > 0) add("${count(run.filesDeleted)} removed")
         add("${count(run.filesChecked)} checked")
@@ -130,10 +157,10 @@ private fun RunRow(run: BackupRun, now: Long, is24: Boolean, shape: androidx.com
                     // A run stopped by the user has no message of its own; say what the icon means.
                     (run.message ?: "Cancelled".takeIf { run.result == RunResult.Cancelled })?.let {
                         Text(it, style = MaterialTheme.typography.bodyMedium,
-                            color = if (run.result == RunResult.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                            color = if (run.result == RunResult.Failed || run.result == RunResult.Retrying) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                     }
                     if (hasErrors) Text(
-                        (if (run.errorCount == 1) "1 error" else "${count(run.errorCount)} errors"),
+                        if (tries) "Show each try" else if (run.errorCount == 1) "1 error" else "${count(run.errorCount)} errors",
                         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(top = 4.dp),
                     )

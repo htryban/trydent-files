@@ -319,6 +319,17 @@ fun SettingsScreen() {
             )
         }
 
+        entry("Appearance", "Backups tab", "backups tab navigation bar rail nav show hide scheduled backups") {
+            val plansNow by c.backups.plans.collectAsStateWithLifecycle()
+            val on = s.backupsTab ?: plansNow.isNotEmpty()
+            GroupRow(
+                "Backups tab", Icons.Rounded.Backup, Accent.Green.tone(),
+                subtitle = if (s.backupsTab == null) "Shown in the navigation bar once you have a backup" else "Backups in the navigation bar, next to Settings",
+                onClick = { c.settings.setBackupsTab(!on) },
+                trailing = { Switch(checked = on, onCheckedChange = c.settings::setBackupsTab) },
+            )
+        }
+
         entry("Home", "Storage card", "storage usage chart pie bar grid space card") {
             GroupRow(
                 "Storage card", Icons.Rounded.PieChart, Accent.Teal.tone(),
@@ -609,7 +620,7 @@ fun SettingsScreen() {
             GroupRow(
                 "Scheduled backups", Icons.Rounded.Backup, Accent.Green.tone(),
                 subtitle = "Copy your files to a NAS or cloud on a schedule",
-                onClick = { nav.push(Route.Backups) },
+                onClick = { nav.openBackups() },
                 trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
             )
         }

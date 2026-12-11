@@ -96,7 +96,8 @@ object BackupNotifications {
                 else "${if (dl) "Downloaded" else "Backed up"} ${NumberFormat.getIntegerInstance().format(run.filesCopied)} file${if (run.filesCopied == 1) "" else "s"}, " +
                     Formatter.formatFileSize(context, run.bytesCopied)
             } else null
-            RunResult.Cancelled, RunResult.Skipped -> null
+            RunResult.Retrying -> "$noun hasn't started: ${run.message ?: "the destination didn't answer"}. It keeps trying while its conditions hold."
+            RunResult.Cancelled, RunResult.Skipped, RunResult.Retried -> null
         } ?: return
         val nm = NotificationManagerCompat.from(context)
         if (!nm.areNotificationsEnabled()) return

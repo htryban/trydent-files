@@ -1,5 +1,6 @@
 package com.trydent.files.core.autobackup
 
+import com.trydent.files.core.diag.DiagLog
 import android.app.job.JobParameters
 import android.app.job.JobService
 import android.util.Log
@@ -19,7 +20,7 @@ class BackupJobService : JobService() {
         val due = params.extras.getLong(EXTRA_DUE, 0)
         val deadline = params.extras.getLong(EXTRA_DEADLINE, 0)
         val m = manager()
-        Log.i(TAG, "job ${params.jobId} started for plan $planId")
+        DiagLog.i(TAG, "job ${params.jobId} started for plan $planId")
         // Started only once it's in [running]: a quick decision would otherwise finish first and never call jobFinished.
         val job = m.scope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -27,7 +28,7 @@ class BackupJobService : JobService() {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "job ${params.jobId} failed", e)
+                DiagLog.w(TAG, "job ${params.jobId} failed", e)
                 m.afterJobFailed(planId, due)
             } finally {
                 val stillOurs = synchronized(running) { running.remove(params.jobId) != null }
@@ -44,7 +45,7 @@ class BackupJobService : JobService() {
         val entry = synchronized(running) { running.remove(params.jobId) } ?: return false
         val (planId, job) = entry
         val m = manager()
-        Log.i(TAG, "job ${params.jobId} stopped by the system")
+        DiagLog.i(TAG, "job ${params.jobId} stopped by the system")
         // A run inside the job carries on soon (the change records keep its progress); checks just start over.
         val inline = m.jobStopped(planId)
         job.cancel(BackupStopped("Android stopped the job; it carries on soon"))

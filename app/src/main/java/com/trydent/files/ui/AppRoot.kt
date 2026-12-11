@@ -96,6 +96,7 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -282,8 +283,11 @@ fun AppRoot() {
     LaunchedEffect(openBackup, active) {
         val id = openBackup ?: return@LaunchedEffect
         BackupDeepLink.planId.value = null
-        if (active.tab != Tab.Browse) active.selectTab(Tab.Browse)
-        active.push(Route.Backups)
+        if (nav.backupsTab) active.openBackups()
+        else {
+            if (active.tab != Tab.Browse) active.selectTab(Tab.Browse)
+            active.push(Route.Backups)
+        }
         active.push(Route.BackupHistory(id))
     }
     // "Show in folder" from a viewer window opened by another app (MainActivity passes the request on).
@@ -374,13 +378,20 @@ fun AppRoot() {
         }
     }
 
+    // The Backups tab: the user's choice, else shown once there is a backup.
+    val backupPlans by container.backups.plans.collectAsStateWithLifecycle()
+    val showBackupsTab = settings.backupsTab ?: backupPlans.isNotEmpty()
+    SideEffect { nav.backupsTab = showBackupsTab }
+    LaunchedEffect(showBackupsTab) { if (!showBackupsTab && nav.tab == Tab.Backups) nav.tab = Tab.Browse }
+    val tabs = Tab.entries.filter { it != Tab.Backups || showBackupsTab }
+
     val cornerHost = remember { CornerFabHost() }
     // The browser's button goes in the rail's bottom corner when the tabs leave room for it: a short
     // window stacks them from the top, and an estimate of their height says whether they'd reach it.
     val density = LocalDensity.current
     val sys = WindowInsets.systemBars
-    val tabsBottom = if (short) with(density) { sys.getTop(this).toDp() } + 72.dp * (Tab.entries.size + 1)
-    else (windowHeight + 72.dp * Tab.entries.size) / 2
+    val tabsBottom = if (short) with(density) { sys.getTop(this).toDp() } + 72.dp * (tabs.size + 1)
+    else (windowHeight + 72.dp * tabs.size) / 2
     val fabTop = windowHeight - with(density) { sys.getBottom(this).toDp() } - 16.dp - 56.dp
     val cornerFab = if (isRail && tabsBottom + 8.dp <= fabTop) cornerHost else null
     Box(Modifier.fillMaxSize()) {
@@ -390,7 +401,7 @@ fun AppRoot() {
             cornerFab = cornerFab,
             rail = isRail,
             items = {
-                Tab.entries.forEach { t ->
+                tabs.forEach { t ->
                     NavigationSuiteItem(
                         selected = t == nav.tab,
                         onClick = { navTick(); active.selectTab(t) },

@@ -26,8 +26,20 @@ interface Backups {
     /** Starts the plan now, ignoring its schedule and conditions. */
     fun runNow(id: String)
 
-    /** Stops a running or waiting plan. */
+    /** Stops a running plan. A waiting one skips this run, like [skip]. */
     fun cancel(id: String)
+
+    /**
+     * Skips a run: the one that is due and held back (waiting for its conditions or retrying), else the
+     * next one; either way the plan carries on at the run after it.
+     */
+    fun skip(id: String)
+
+    /** Takes back a [skip] of a coming run. */
+    fun unskip(id: String)
+
+    /** The plan's job when its time has come but its conditions don't hold yet, and what it waits for; else null. */
+    suspend fun heldBack(id: String): HeldBack?
 
     /** The plan's past runs, newest first. */
     suspend fun runs(id: String): List<BackupRun>

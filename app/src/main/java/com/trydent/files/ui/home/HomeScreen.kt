@@ -476,7 +476,7 @@ fun HomeScreen() {
                                 backupPlans, backupStatus, System.currentTimeMillis(),
                                 android.text.format.DateFormat.is24HourFormat(context),
                             ),
-                            onClick = { nav.push(Route.Backups) }, trailing = { Chevron() },
+                            onClick = { nav.openBackups() }, trailing = { Chevron() },
                         )
                         GroupRow(
                             "Storage map", Icons.Rounded.Dashboard, Accent.Blue.tone(),

@@ -24,6 +24,12 @@ data class PlanState(
     val waitingReason: String? = null,
     /** When we first saw Swift Backup busy for this due time (0 = not waiting for it). */
     val swiftSince: Long = 0,
+    /** When the pending job may start at the earliest (its due time, or a retry's time). */
+    val runAt: Long = 0,
+    /** startedAt of the history entry counting failed tries for this due time (0 = none). */
+    val triesEntry: Long = 0,
+    /** A coming due time the user chose to skip (0 = none): the job goes to the one after it. */
+    val skipDue: Long = 0,
 )
 
 /**
@@ -54,6 +60,15 @@ class BackupStore(context: Context) {
 
     fun addRun(id: String, run: BackupRun): List<BackupRun> = synchronized(lock) {
         val all = (listOf(run) + loadRuns(id)).take(BackupRules.MAX_RUNS_KEPT)
+        writeAtomic(File(planDir(id), "runs.json")) { it.write(json.encodeToString(runsSer, all)) }
+        all
+    }
+
+    /** Replaces the run with the same startedAt, or adds it as the newest. */
+    fun putRun(id: String, run: BackupRun): List<BackupRun> = synchronized(lock) {
+        val old = loadRuns(id)
+        val all = if (old.any { it.startedAt == run.startedAt }) old.map { if (it.startedAt == run.startedAt) run else it }
+        else (listOf(run) + old).take(BackupRules.MAX_RUNS_KEPT)
         writeAtomic(File(planDir(id), "runs.json")) { it.write(json.encodeToString(runsSer, all)) }
         all
     }

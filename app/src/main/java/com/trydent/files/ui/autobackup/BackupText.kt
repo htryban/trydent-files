@@ -154,12 +154,23 @@ fun lastRunText(run: BackupRun, now: Long, is24: Boolean): String {
         RunResult.DoneWithErrors -> "Last: $at · ${copiedText(run)}, ${run.errorCount} ${if (run.errorCount == 1) "error" else "errors"}"
         RunResult.Failed -> "Failed $at" + run.message?.let { ": $it" }.orEmpty()
         RunResult.Cancelled -> "Stopped $at"
-        RunResult.Skipped -> "Skipped $at" + run.message?.let { ": $it" }.orEmpty()
+        RunResult.Skipped -> if (run.errorCount > 0) "Skipped $at after ${triesText(run.errorCount)}" else "Skipped $at" + run.message?.let { ": $it" }.orEmpty()
+        RunResult.Retrying -> "Not started: ${run.message ?: "the destination didn't answer"} · ${triesText(run.errorCount)}"
+        RunResult.Retried -> "Started late $at after ${triesText(run.errorCount)}"
     }
 }
 
+fun triesText(n: Int) = if (n == 1) "1 failed try" else "${count(n)} failed tries"
+
+/** "Waiting for charging and phone not in use". */
+fun waitingForText(missing: List<String>): String = when (missing.size) {
+    0 -> "Starting soon"
+    1 -> "Waiting for ${missing[0]}"
+    else -> "Waiting for " + missing.dropLast(1).joinToString(", ") + " and " + missing.last()
+}
+
 /** True when the last run should be drawn in the error colour. */
-fun PlanStatus.lastFailed() = lastRun?.result == RunResult.Failed || lastRun?.result == RunResult.DoneWithErrors
+fun PlanStatus.lastFailed() = lastRun?.result.let { it == RunResult.Failed || it == RunResult.DoneWithErrors || it == RunResult.Retrying }
 
 /** Home's Backups row: what is going on, in one line. */
 fun homeSubtitle(plans: List<BackupPlan>, status: Map<String, PlanStatus>, now: Long, is24: Boolean): String {

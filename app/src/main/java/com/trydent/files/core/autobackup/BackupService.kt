@@ -1,5 +1,6 @@
 package com.trydent.files.core.autobackup
 
+import com.trydent.files.core.diag.DiagLog
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -51,7 +52,7 @@ class BackupService : Service() {
             startAsForeground(planId, name, PlanActivity.Idle)
         } catch (e: Exception) {
             // The system refused (not allowed to start from the background): the run still goes on while the process lives.
-            Log.w(TAG, "startForeground failed: ${e.message}")
+            DiagLog.w(TAG, "startForeground failed: ${e.message}")
         }
         val trigger = runCatching { RunTrigger.valueOf(intent.getStringExtra(EXTRA_TRIGGER).orEmpty()) }.getOrDefault(RunTrigger.Manual)
         val due = intent.getLongExtra(EXTRA_DUE, 0).takeIf { it > 0 }
@@ -70,7 +71,7 @@ class BackupService : Service() {
 
     /** Android 15 caps dataSync services at 6 hours a day: stop the run cleanly, the next one carries on. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        Log.w(TAG, "foreground service time limit reached")
+        DiagLog.w(TAG, "foreground service time limit reached")
         val running = synchronized(jobs) { jobs.values.toList() }
         running.forEach { it.cancel(BackupStopped("Android's time limit; it carries on next time")) }
         scope.launch {

@@ -149,7 +149,13 @@ enum class BackupTemplate { WholePhone, Photos, SwiftBackup, Custom, PhoneSetup,
 enum class RunTrigger { Scheduled, Manual }
 
 @Serializable
-enum class RunResult { Done, DoneWithErrors, Failed, Cancelled, Skipped }
+enum class RunResult {
+    Done, DoneWithErrors, Failed, Cancelled, Skipped,
+    /** A scheduled time held back because the destination didn't answer; still being retried. One entry per due time. */
+    Retrying,
+    /** Was [Retrying], then got through (the run that followed has its own entry). */
+    Retried,
+}
 
 /** One finished (or abandoned) run, kept in the plan's history. */
 @Immutable
@@ -172,12 +178,26 @@ data class BackupRun(
     val message: String? = null,
 )
 
+/** A pending job whose time has come but whose conditions don't hold yet: what it still waits for. */
+@Immutable
+data class HeldBack(
+    /** The scheduled time it is for. */
+    val due: Long,
+    /** When the job may start at the earliest (a retry's time, or [due]). */
+    val runAt: Long,
+    /** What is missing, in words: "charging", "phone not in use", "Wi-Fi"... Empty when nothing is known to be. */
+    val missing: List<String>,
+)
+
 /** What a plan is doing right now. */
 @Immutable
 sealed interface PlanActivity {
     data object Idle : PlanActivity
-    /** Due, but held back: "Waiting for Swift Backup to finish", "Waiting for home Wi-Fi"... */
-    data class Waiting(val reason: String) : PlanActivity
+    /**
+     * Due, but held back: "Waiting for Swift Backup to finish", "Can't reach RAFT (connect timed out)"...
+     * [retryAt]: when it looks again (0 = unknown); after that it also waits for the plan's conditions.
+     */
+    data class Waiting(val reason: String, val retryAt: Long = 0) : PlanActivity
     /** Getting ready before the scan: "Saving phone setup: root modules"... */
     data class Preparing(val what: String) : PlanActivity
     /** Walking the sources and comparing them with the backup. */
@@ -197,6 +217,8 @@ data class PlanStatus(
     val lastRun: BackupRun? = null,
     /** When it's next due; null for manual or disabled plans. */
     val nextRun: Long? = null,
+    /** A coming run the user skipped ([nextRun] is the one after it). */
+    val skipping: Long? = null,
 )
 
 @Immutable

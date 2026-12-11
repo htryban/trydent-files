@@ -1,5 +1,6 @@
 package com.trydent.files.core.autobackup
 
+import com.trydent.files.core.diag.DiagLog
 import android.database.sqlite.SQLiteDatabase
 import android.os.Build
 import android.os.Process
@@ -77,7 +78,7 @@ class PhoneSetup(private val root: RootManager, private val base: File) {
                     if (errors.size == before) saved += part
                 } catch (e: CancellationException) { throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "$label failed", e)
+                    DiagLog.w(TAG, "$label failed", e)
                     errors += "$label: ${e.message ?: e.javaClass.simpleName}"
                 }
             }
@@ -86,7 +87,7 @@ class PhoneSetup(private val root: RootManager, private val base: File) {
             withContext(Dispatchers.IO) { writeReadme(); writeManifest(parts) }
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
-            Log.w(TAG, "phone setup failed", e)
+            DiagLog.w(TAG, "phone setup failed", e)
             errors += e.message ?: e.javaClass.simpleName
         } finally {
             withContext(NonCancellable) {

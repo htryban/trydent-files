@@ -313,7 +313,7 @@ fun NetworkScreen() {
                             backupPlans, backupStatus, System.currentTimeMillis(),
                             android.text.format.DateFormat.is24HourFormat(ctx),
                         ),
-                        onClick = { nav.push(com.trydent.files.ui.Route.Backups) },
+                        onClick = { nav.openBackups() },
                     )
                     GroupRow(
                         "New backup or download", Icons.Rounded.Add, Accent.Green.tone(),

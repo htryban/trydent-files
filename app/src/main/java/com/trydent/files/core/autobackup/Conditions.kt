@@ -1,5 +1,6 @@
 package com.trydent.files.core.autobackup
 
+import com.trydent.files.core.diag.DiagLog
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -30,7 +31,7 @@ class Conditions(private val context: Context, private val root: RootManager) {
     suspend fun allowWithRoot(): Boolean {
         if (!root.isGranted) return false
         runCatching { root.exec("cmd deviceidle whitelist +$packageName") }
-            .onFailure { Log.w(TAG, "whitelist failed: ${it.message}") }
+            .onFailure { DiagLog.w(TAG, "whitelist failed: ${it.message}") }
         return isUnrestricted()
     }
 

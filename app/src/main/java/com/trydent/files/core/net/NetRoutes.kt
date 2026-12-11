@@ -1,5 +1,6 @@
 package com.trydent.files.core.net
 
+import com.trydent.files.core.diag.DiagLog
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -44,7 +45,7 @@ object NetRoutes {
                 override fun onAvailable(network: Network) = forgetAll("network changed")
                 override fun onLost(network: Network) = forgetAll("network lost")
             })
-        }.onFailure { Log.w(TAG, "no network callback", it) }
+        }.onFailure { DiagLog.w(TAG, "no network callback", it) }
         CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
             Tailscale.state.collect { forgetAll("Tailscale is $it") }
         }
@@ -109,7 +110,7 @@ object NetRoutes {
 
     private fun forgetAll(why: String) {
         if (chosen.isEmpty()) return
-        Log.i(TAG, "forget all: $why")
+        DiagLog.i(TAG, "forget all: $why")
         chosen.clear()
         altUsers.clear()
         publish()
@@ -127,7 +128,7 @@ object NetRoutes {
         } catch (e: Exception) {
             false
         }
-        Log.i(TAG, "probe $host:$port -> ${if (ok) "ok" else "failed"} in ${System.currentTimeMillis() - t0} ms")
+        DiagLog.i(TAG, "probe $host:$port -> ${if (ok) "ok" else "failed"} in ${System.currentTimeMillis() - t0} ms")
         return ok
     }
 

@@ -1,5 +1,6 @@
 package com.trydent.files.core.autobackup
 
+import com.trydent.files.core.diag.DiagLog
 import android.os.Build
 import android.util.Log
 import com.trydent.files.BuildConfig
@@ -129,7 +130,7 @@ class BackupEngine(
             prepare()
             saveSetup()
             scan()
-            Log.i(TAG, "${plan.name}: scanned $filesSeen files, ${todos.size} to copy (${fmtBytes(bytesTotal)}), ${removals.size} to remove")
+            DiagLog.i(TAG, "${plan.name}: scanned $filesSeen files, ${todos.size} to copy (${fmtBytes(bytesTotal)}), ${removals.size} to remove")
             copyAll()
             removeGone()
             if (!download) writeMarker()
@@ -139,7 +140,7 @@ class BackupEngine(
         } catch (e: CancellationException) {
             result = RunResult.Cancelled; message = e.message?.takeIf { e is BackupStopped }
         } catch (e: Exception) {
-            Log.w(TAG, "${plan.name}: run failed", e)
+            DiagLog.w(TAG, "${plan.name}: run failed", e)
             result = RunResult.Failed; message = e.message ?: e.javaClass.simpleName
         }
         withContext(NonCancellable) { runCatching { records.save() } }
@@ -173,7 +174,7 @@ class BackupEngine(
             ensureDir(destRoot)
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
-            Log.w(TAG, "${plan.name}: destination check failed", e)
+            DiagLog.w(TAG, "${plan.name}: destination check failed", e)
             throw RunFailed(if (isLoss(e) || e !is com.trydent.files.core.vfs.FsException) "Can't reach $label" else "Can't use the destination folder on $label: ${e.message}")
         }
     }
@@ -196,7 +197,7 @@ class BackupEngine(
                 fs.exists(loc.path)
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                Log.w(TAG, "${plan.name}: source check failed", e)
+                DiagLog.w(TAG, "${plan.name}: source check failed", e)
                 throw RunFailed("Can't reach ${fs.label}")
             }
         }
@@ -205,7 +206,7 @@ class BackupEngine(
             ensureDir(destRoot)
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
-            Log.w(TAG, "${plan.name}: phone folder check failed", e)
+            DiagLog.w(TAG, "${plan.name}: phone folder check failed", e)
             throw RunFailed("Can't use the folder on the phone: ${e.message ?: e.javaClass.simpleName}")
         }
     }
@@ -416,7 +417,7 @@ class BackupEngine(
                 bytesCopied += t.size
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 addError(t.srcPath, e.message ?: e.javaClass.simpleName)
-                Log.w(TAG, "${plan.name}: ${t.srcPath} failed: ${e.message}")
+                DiagLog.w(TAG, "${plan.name}: ${t.srcPath} failed: ${e.message}")
                 if (download && e.message?.contains("No space left", ignoreCase = true) == true) throw RunFailed("The phone is out of space")
                 // Uploads lose the destination; downloads lose the source.
                 val lost = if (download) e is SourceReadFailure && t.fs.isRemote && isLoss(e)
@@ -559,7 +560,7 @@ class BackupEngine(
             if (destFs.exists(path)) destFs.delete(path)
             destFs.openOutput(path).use { it.write(text.toByteArray()) }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            Log.i(TAG, "${plan.name}: marker not written: ${e.message}")
+            DiagLog.i(TAG, "${plan.name}: marker not written: ${e.message}")
         }
     }
 
@@ -618,7 +619,8 @@ class BackupEngine(
                 try {
                     fs.exists(loc.path)
                 } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                    return "Can't reach ${fs.label}"
+                    DiagLog.w(TAG, "probe ${fs.label} ${loc.path} failed", e)
+                    return "Can't reach ${fs.label} (${why(e)})"
                 }
             }
             return null
@@ -632,8 +634,20 @@ class BackupEngine(
                 fs.exists(dest.path)
                 null
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                "Can't reach ${fs.label}"
+                DiagLog.w(TAG, "probe ${fs.label} ${dest.path} failed", e)
+                "Can't reach ${fs.label} (${why(e)})"
             }
+        }
+
+        /**
+         * A few words on why a connection failed, for the plan's status and history: the innermost message
+         * that says something ("connect timed out", "STATUS_LOGON_FAILURE"...), else the error's kind.
+         */
+        fun why(e: Throwable): String {
+            val chain = generateSequence(e) { it.cause }.take(8).toList()
+            val msg = chain.asReversed().firstNotNullOfOrNull { t -> t.message?.trim()?.takeIf { it.isNotEmpty() } }
+            val text = msg ?: chain.last().javaClass.simpleName
+            return text.lineSequence().first().take(160)
         }
     }
 }

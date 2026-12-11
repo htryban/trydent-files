@@ -1,5 +1,6 @@
 package com.trydent.files.core.autobackup
 
+import com.trydent.files.core.diag.DiagLog
 import android.content.Context
 import android.content.Intent
 import android.util.Log
@@ -81,7 +82,7 @@ class BackupManager(
             BackupNotifications.ensureChannels(context)
             refreshVolumes()
             loadStatuses()
-            runCatching { scheduler.ensureAll(_plans.value) }.onFailure { Log.w(TAG, "ensureAll failed", it) }
+            runCatching { scheduler.ensureAll(_plans.value) }.onFailure { DiagLog.w(TAG, "ensureAll failed", it) }
             refreshEnvironmentNow()
         }
         scope.launch {
@@ -149,9 +150,10 @@ class BackupManager(
         }
         _plans.value = list
         store.savePlans(list)
+        if (!plan.enabled || plan.schedule.kind == ScheduleKind.Manual) finishTries(plan, RunResult.Cancelled, "Stopped trying: the backup was turned off")
         if (plan.id !in inline) scheduler.scheduleNext(plan)
         updateStatus(plan.id) { it.copy(nextRun = nextRunOf(plan), activity = if (it.activity is PlanActivity.Waiting && !running.containsKey(plan.id)) PlanActivity.Idle else it.activity) }
-        Log.i(TAG, "saved plan ${plan.name} (${plan.id})")
+        DiagLog.i(TAG, "saved plan ${plan.name} (${plan.id})")
     }
 
     override suspend fun delete(id: String): Unit = withContext(Dispatchers.IO) {
@@ -162,7 +164,7 @@ class BackupManager(
         store.savePlans(list)
         store.deletePlan(id)
         _status.update { it - id }
-        Log.i(TAG, "deleted plan $id")
+        DiagLog.i(TAG, "deleted plan $id")
     }
 
     /** Settings import: plans replace the ones with the same id, others are added; every job is set again. */
@@ -175,11 +177,11 @@ class BackupManager(
     override fun runNow(id: String) {
         val plan = plan(id) ?: return
         if (running.containsKey(id)) return
-        Log.i(TAG, "${plan.name}: run now")
+        DiagLog.i(TAG, "${plan.name}: run now")
         try {
             context.startForegroundService(BackupService.intent(context, id, RunTrigger.Manual, null))
         } catch (e: Exception) {
-            Log.w(TAG, "${plan.name}: service not started (${e.message}); running without it")
+            DiagLog.w(TAG, "${plan.name}: service not started (${e.message}); running without it")
             scope.launch { execute(id, RunTrigger.Manual, null) }
         }
     }
@@ -187,18 +189,48 @@ class BackupManager(
     override fun cancel(id: String) {
         val job = running[id]
         if (job != null) {
-            Log.i(TAG, "$id: cancel requested")
+            DiagLog.i(TAG, "$id: cancel requested")
             job.cancel(BackupStopped(null))
             return
         }
-        // Waiting between checks: drop the retry and look to the next due time.
+        // Waiting between checks: skip this run.
+        if (_status.value[id]?.activity is PlanActivity.Waiting) skip(id)
+    }
+
+    override fun skip(id: String) {
         val plan = plan(id) ?: return
-        if (_status.value[id]?.activity is PlanActivity.Waiting) {
-            scope.launch(Dispatchers.IO) {
-                scheduler.scheduleNext(plan)
-                updateStatus(id) { it.copy(activity = PlanActivity.Idle, nextRun = nextRunOf(plan)) }
+        if (running.containsKey(id)) return
+        scope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val st = store.loadState(id)
+            val held = _status.value[id]?.activity is PlanActivity.Waiting || (scheduler.isPending(id) && st.due in 1..now)
+            if (held) {
+                DiagLog.i(TAG, "${plan.name}: skipped the run due ${java.util.Date(st.due)}")
+                if (!finishTries(plan, RunResult.Skipped, "Skipped by you")) {
+                    recordRun(plan, BackupRun(now, now, RunTrigger.Scheduled, RunResult.Skipped, message = "by you"), notify = false)
+                }
+            } else {
+                val next = scheduler.nextDue(plan) ?: return@launch
+                DiagLog.i(TAG, "${plan.name}: will skip the run due ${java.util.Date(next)}")
+                store.saveState(id, st.copy(skipDue = next))
             }
+            scheduler.scheduleNext(plan)
+            updateStatus(id) { it.copy(activity = PlanActivity.Idle, nextRun = nextRunOf(plan), skipping = scheduler.skipped(id)) }
         }
+    }
+
+    override fun unskip(id: String) {
+        val plan = plan(id) ?: return
+        scope.launch(Dispatchers.IO) {
+            store.saveState(id, store.loadState(id).copy(skipDue = 0))
+            DiagLog.i(TAG, "${plan.name}: skip taken back")
+            if (!running.containsKey(id)) scheduler.scheduleNext(plan)
+            updateStatus(id) { it.copy(nextRun = nextRunOf(plan), skipping = null) }
+        }
+    }
+
+    override suspend fun heldBack(id: String): HeldBack? = withContext(Dispatchers.IO) {
+        plan(id)?.let { p -> runCatching { scheduler.heldBack(p) }.getOrNull() }
     }
 
     override suspend fun runs(id: String): List<BackupRun> = withContext(Dispatchers.IO) { store.loadRuns(id) }
@@ -210,17 +242,18 @@ class BackupManager(
     suspend fun execute(planId: String, trigger: RunTrigger, due: Long?, inline: Boolean = false) {
         val plan = plan(planId) ?: return
         val me = currentCoroutineContext()[Job] ?: return
-        if (running.putIfAbsent(planId, me) != null) { Log.i(TAG, "${plan.name}: already running"); return }
+        if (running.putIfAbsent(planId, me) != null) { DiagLog.i(TAG, "${plan.name}: already running"); return }
         if (inline) this.inline += planId
         try {
             withContext(Dispatchers.IO) {
+                finishTries(plan, RunResult.Retried, null)
                 store.loadState(planId).let { if (it.waitingReason != null || it.swiftSince != 0L) store.saveState(planId, it.copy(waitingReason = null, swiftSince = 0)) }
                 // The next time is set before the run, so a process that dies mid-run still has its job.
                 if (!inline) scheduler.scheduleNext(plan, due ?: 0)
             }
             if (runLock.isLocked) {
                 val other = runningName ?: "another backup"
-                Log.i(TAG, "${plan.name}: waiting for $other")
+                DiagLog.i(TAG, "${plan.name}: waiting for $other")
                 setActivity(planId, PlanActivity.Waiting("Waiting for $other"))
             }
             runLock.withLock {
@@ -242,9 +275,9 @@ class BackupManager(
         val engine = BackupEngine(fileSystems, BackupPaths(storage.primaryPath, volumes), store.records(id), root.isGranted, { act -> report(id, act) }, PhoneSetup(root, store.setupDir(id)))
         setActivity(id, PlanActivity.Scanning(0))
         val download = plan.direction == PlanDirection.Download
-        Log.i(TAG, "${plan.name}: start (${trigger.name}) ${if (download) "from" else "to"} ${destinationLabel(plan)}")
+        DiagLog.i(TAG, "${plan.name}: start (${trigger.name}) ${if (download) "from" else "to"} ${destinationLabel(plan)}")
         val run = engine.run(plan, trigger)
-        Log.i(TAG, "${plan.name}: ${run.result} checked=${run.filesChecked} copied=${run.filesCopied} bytes=${run.bytesCopied} " +
+        DiagLog.i(TAG, "${plan.name}: ${run.result} checked=${run.filesChecked} copied=${run.filesCopied} bytes=${run.bytesCopied} " +
             "deleted=${run.filesDeleted} errors=${run.errorCount}${run.message?.let { " ($it)" } ?: ""}")
         withContext(NonCancellable + Dispatchers.IO) {
             val current = plan(id) ?: plan
@@ -257,7 +290,7 @@ class BackupManager(
 
     private fun recordRun(plan: BackupPlan, run: BackupRun, notify: Boolean = true) {
         store.addRun(plan.id, run)
-        updateStatus(plan.id) { it.copy(lastRun = run, nextRun = nextRunOf(plan)) }
+        updateStatus(plan.id) { it.copy(lastRun = run, nextRun = nextRunOf(plan), skipping = scheduler.skipped(plan.id)) }
         if (notify) BackupNotifications.result(context, plan, run)
     }
 
@@ -267,14 +300,14 @@ class BackupManager(
     suspend fun jobFired(planId: String, due: Long, deadlineExtra: Long) {
         val plan = plan(planId)
         if (plan == null || !plan.enabled || plan.schedule.kind == ScheduleKind.Manual) {
-            Log.i(TAG, "$planId: job fired but the plan is gone, off or manual; dropping it")
+            DiagLog.i(TAG, "$planId: job fired but the plan is gone, off or manual; dropping it")
             after[planId] = After.Cancel
             return
         }
         val now = System.currentTimeMillis()
         val deadline = if (deadlineExtra > 0) deadlineExtra else BackupScheduler.deadlineFor(plan, due)
         if (running.containsKey(planId)) {
-            Log.i(TAG, "${plan.name}: job fired while it runs; next time only")
+            DiagLog.i(TAG, "${plan.name}: job fired while it runs; next time only")
             after[planId] = After.Next(due)
             return
         }
@@ -288,7 +321,7 @@ class BackupManager(
         if (remote && plan.conditions.network == NetworkRule.HomeWifi) {
             val ssid = conditions.currentWifi()
             if (ssid == null || ssid !in plan.conditions.homeWifi) {
-                Log.i(TAG, "${plan.name}: not on home Wi-Fi (now: $ssid)")
+                DiagLog.i(TAG, "${plan.name}: not on home Wi-Fi (now: $ssid)")
                 wait(plan, due, deadline, "Waiting for home Wi-Fi", WIFI_RETRY_MS, "Wasn't on the home Wi-Fi in time", failed = false)
                 return
             }
@@ -298,20 +331,20 @@ class BackupManager(
             val since = st.swiftSince.takeIf { it > 0 } ?: now
             if (now - since < SWIFT_MAX_WAIT_MS) {
                 store.saveState(planId, st.copy(swiftSince = since))
-                Log.i(TAG, "${plan.name}: Swift Backup is busy, checking again in 5 min")
+                DiagLog.i(TAG, "${plan.name}: Swift Backup is busy, checking again in 5 min")
                 setActivity(planId, PlanActivity.Waiting("Waiting for Swift Backup to finish"))
                 after[planId] = After.Retry(due, deadline, SWIFT_RETRY_MS, "Waiting for Swift Backup to finish")
                 return
             }
-            Log.i(TAG, "${plan.name}: Swift Backup still busy after 3 hours; running anyway")
+            DiagLog.i(TAG, "${plan.name}: Swift Backup still busy after 3 hours; running anyway")
         }
         val problem = try {
-            withTimeout(60_000) { BackupEngine.probePlan(fileSystems, plan) }
-        } catch (e: TimeoutCancellationException) { "Can't reach ${destinationLabel(plan)}" }
+            withTimeout(PROBE_TIMEOUT_MS) { BackupEngine.probePlan(fileSystems, plan) }
+        } catch (e: TimeoutCancellationException) { "Can't reach ${destinationLabel(plan)} (no answer in 2 min)" }
         if (problem != null) {
-            Log.i(TAG, "${plan.name}: $problem")
-            val at = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(now + DEST_RETRY_MS))
-            wait(plan, due, deadline, "$problem, trying again at $at", DEST_RETRY_MS, problem, failed = true)
+            DiagLog.i(TAG, "${plan.name}: $problem")
+            noteTry(plan, System.currentTimeMillis(), problem)
+            wait(plan, due, deadline, problem, DEST_RETRY_MS, problem, failed = true)
             return
         }
         store.loadState(planId).let { store.saveState(planId, it.copy(waitingReason = null, swiftSince = 0)) }
@@ -319,9 +352,9 @@ class BackupManager(
         after[planId] = After.Next(due)
         try {
             context.startForegroundService(BackupService.intent(context, planId, RunTrigger.Scheduled, due))
-            Log.i(TAG, "${plan.name}: service started")
+            DiagLog.i(TAG, "${plan.name}: service started")
         } catch (e: Exception) {
-            Log.w(TAG, "${plan.name}: service not allowed (${e.message}); running inside the job")
+            DiagLog.w(TAG, "${plan.name}: service not allowed (${e.message}); running inside the job")
             execute(planId, RunTrigger.Scheduled, due, inline = true)
         }
     }
@@ -330,19 +363,56 @@ class BackupManager(
     private fun wait(plan: BackupPlan, due: Long, deadline: Long, reason: String, delayMs: Long, giveUp: String, failed: Boolean) {
         val now = System.currentTimeMillis()
         if (now + delayMs <= deadline) {
-            setActivity(plan.id, PlanActivity.Waiting(reason))
+            setActivity(plan.id, PlanActivity.Waiting(reason, now + delayMs))
             after[plan.id] = After.Retry(due, deadline, delayMs, reason)
         } else if (failed) {
-            Log.i(TAG, "${plan.name}: giving up: $giveUp")
-            recordRun(plan, BackupRun(now, now, RunTrigger.Scheduled, RunResult.Failed, message = giveUp, errorCount = 0))
+            DiagLog.i(TAG, "${plan.name}: giving up: $giveUp")
+            if (!finishTries(plan, RunResult.Failed, "Gave up: $giveUp")) {
+                recordRun(plan, BackupRun(now, now, RunTrigger.Scheduled, RunResult.Failed, message = giveUp, errorCount = 0))
+            }
             setActivity(plan.id, PlanActivity.Idle)
             after[plan.id] = After.Next(due)
         } else skip(plan, giveUp, due)
     }
 
+    /**
+     * A try that couldn't start goes into the history: one entry per due time, counting the tries and
+     * listing when each failed and why, so a night of failures shows the next morning.
+     */
+    private fun noteTry(plan: BackupPlan, now: Long, problem: String) {
+        val st = store.loadState(plan.id)
+        val old = store.loadRuns(plan.id).firstOrNull { it.startedAt == st.triesEntry && it.result == RunResult.Retrying }
+        val line = "${timeOf(now)}: $problem"
+        val entry = old?.copy(endedAt = now, errorCount = old.errorCount + 1, errors = (old.errors + line).takeLast(BackupRules.MAX_ERRORS_KEPT), message = problem)
+            ?: BackupRun(now, now, RunTrigger.Scheduled, RunResult.Retrying, errorCount = 1, errors = listOf(line), message = problem)
+        store.putRun(plan.id, entry)
+        store.saveState(plan.id, store.loadState(plan.id).copy(triesEntry = entry.startedAt))
+        updateStatus(plan.id) { it.copy(lastRun = entry) }
+        if (old == null) BackupNotifications.result(context, plan, entry)
+    }
+
+    /**
+     * Closes the history entry of failed tries, if there is one: [result] Retried (a run follows), Failed
+     * (gave up) or Cancelled. True when there was one.
+     */
+    private fun finishTries(plan: BackupPlan, result: RunResult, note: String?): Boolean {
+        val st = store.loadState(plan.id)
+        if (st.triesEntry == 0L) return false
+        store.saveState(plan.id, st.copy(triesEntry = 0))
+        val old = store.loadRuns(plan.id).firstOrNull { it.startedAt == st.triesEntry && it.result == RunResult.Retrying } ?: return false
+        val now = System.currentTimeMillis()
+        val entry = old.copy(endedAt = now, result = result, errors = old.errors + listOfNotNull(note?.let { "${timeOf(now)}: $it" }))
+        store.putRun(plan.id, entry)
+        DiagLog.i(TAG, "${plan.name}: ${old.errorCount} failed tries closed as $result")
+        if (result == RunResult.Failed) recordRun(plan, entry) else updateStatus(plan.id) { it.copy(lastRun = store.loadRuns(plan.id).firstOrNull()) }
+        return true
+    }
+
+    private fun timeOf(t: Long): String = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(t))
+
     private fun skip(plan: BackupPlan, message: String, due: Long) {
         val now = System.currentTimeMillis()
-        Log.i(TAG, "${plan.name}: skipped: $message")
+        DiagLog.i(TAG, "${plan.name}: skipped: $message")
         recordRun(plan, BackupRun(now, now, RunTrigger.Scheduled, RunResult.Skipped, message = message), notify = false)
         setActivity(plan.id, PlanActivity.Idle)
         after[plan.id] = After.Next(due)
@@ -364,7 +434,7 @@ class BackupManager(
             a is After.Cancel -> scheduler.cancel(planId)
             else -> Unit
         }
-        updateStatus(planId) { it.copy(nextRun = nextRunOf(plan)) }
+        updateStatus(planId) { it.copy(nextRun = nextRunOf(plan), skipping = scheduler.skipped(planId)) }
     }
 
     /** The job threw: look to the next due time rather than leave the plan without a job. */
@@ -380,7 +450,7 @@ class BackupManager(
     // ---- status ----
 
     private fun nextRunOf(plan: BackupPlan): Long? =
-        if (plan.enabled) plan.schedule.nextAfter(System.currentTimeMillis()) else null
+        if (plan.enabled && plan.schedule.kind != ScheduleKind.Manual) scheduler.nextDue(plan) else null
 
     private fun updateStatus(id: String, f: (PlanStatus) -> PlanStatus) {
         _status.update { it + (id to f(it[id] ?: PlanStatus())) }
@@ -403,11 +473,13 @@ class BackupManager(
     private fun loadStatuses() {
         for (p in _plans.value) {
             val last = store.loadRuns(p.id).firstOrNull()
-            val reason = store.loadState(p.id).waitingReason?.takeIf { scheduler.isPending(p.id) }
+            val st = store.loadState(p.id)
+            // Older versions put the retry time in the text; it is shown from runAt now.
+            val reason = st.waitingReason?.substringBefore(", trying again at")?.takeIf { scheduler.isPending(p.id) }
             updateStatus(p.id) {
                 it.copy(
-                    lastRun = last, nextRun = nextRunOf(p),
-                    activity = if (reason != null && it.activity is PlanActivity.Idle) PlanActivity.Waiting(reason) else it.activity,
+                    lastRun = last, nextRun = nextRunOf(p), skipping = scheduler.skipped(p.id),
+                    activity = if (reason != null && it.activity is PlanActivity.Idle) PlanActivity.Waiting(reason, st.runAt) else it.activity,
                 )
             }
         }
@@ -472,5 +544,7 @@ class BackupManager(
         const val SWIFT_RETRY_MS = 5 * 60_000L
         const val SWIFT_MAX_WAIT_MS = 3 * 60 * 60_000L
         const val SOON_MS = 2 * 60_000L
+        /** Above the connection's own limits (30 s per request, then a reconnect), so its error is what shows. */
+        const val PROBE_TIMEOUT_MS = 120_000L
     }
 }

@@ -70,6 +70,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.trydent.files.LocalAppContainer
 import com.trydent.files.core.autobackup.BackupPlan
 import com.trydent.files.core.autobackup.BackupTemplate
+import com.trydent.files.core.autobackup.HeldBack
+import androidx.compose.runtime.produceState
+import androidx.compose.foundation.layout.FlowRow
+import kotlinx.coroutines.delay
 import com.trydent.files.core.autobackup.PlanActivity
 import com.trydent.files.core.autobackup.PlanDirection
 import com.trydent.files.core.autobackup.PlanStatus
@@ -135,7 +139,8 @@ fun BackupsScreen() {
         topBar = {
             TopAppBar(
                 title = { Text("Backups") },
-                navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
+                // As the Backups tab's start screen there is nothing to go back to.
+                navigationIcon = { if (!nav.atRoot) TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                 scrollBehavior = scroll,
             )
@@ -250,6 +255,15 @@ private fun PlanCard(
     val scope = rememberCoroutineScope()
     val activity = status.activity
     val busy = activity !is PlanActivity.Idle
+    // A job whose time has come but whose conditions don't hold: what it waits for. Read again every
+    // 15 s, so "trying again at 9:00" turns into what is missing once 9:00 has passed.
+    val held by produceState<HeldBack?>(null, plan, activity) {
+        while (true) {
+            value = c.backups.heldBack(plan.id)
+            delay(15_000)
+        }
+    }
+    val clock by produceState(now) { while (true) { delay(15_000); value = System.currentTimeMillis() } }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.large,
@@ -298,7 +312,16 @@ private fun PlanCard(
                         LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Text("Checking files · ${count(activity.filesSeen)}", style = MaterialTheme.typography.bodySmall)
                     }
-                    is PlanActivity.Waiting -> Text(activity.reason, style = MaterialTheme.typography.bodyMedium)
+                    is PlanActivity.Waiting -> {
+                        Text(activity.reason, style = MaterialTheme.typography.bodyMedium)
+                        val h = held
+                        val next = when {
+                            activity.retryAt > clock -> "Trying again ${whenText(activity.retryAt, clock, is24)}"
+                            h != null -> if (h.missing.isEmpty()) "Trying again shortly" else waitingForText(h.missing) + " to try again"
+                            else -> null
+                        }
+                        next?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
                     is PlanActivity.Preparing -> {
                         LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Text(activity.what, style = MaterialTheme.typography.bodySmall)
@@ -311,16 +334,28 @@ private fun PlanCard(
                                 color = if (status.lastFailed()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                             )
                         } ?: Text("Hasn't run yet", style = MaterialTheme.typography.bodyMedium)
-                        if (plan.enabled) status.nextRun?.let {
-                            Text("Next: ${whenText(it, now, is24)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val h = held
+                        if (plan.enabled && h != null) Text(
+                            "Due ${whenText(h.due, clock, is24)} · ${waitingForText(h.missing)}",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ) else if (plan.enabled) status.nextRun?.let {
+                            Text("Next: ${whenText(it, now, is24)}" + status.skipping?.let { sk -> " · skipping ${whenText(sk, now, is24)}" }.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else Text("Off", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
-            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (busy) OutlinedButton(onClick = { c.backups.cancel(plan.id) }) { Text("Cancel") }
+            val waiting = activity is PlanActivity.Waiting
+            val scheduled = plan.enabled && plan.schedule.kind != com.trydent.files.core.autobackup.ScheduleKind.Manual
+            FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Waiting isn't running: Run now starts it at once, Skip drops this run.
+                if (busy && !waiting) OutlinedButton(onClick = { c.backups.cancel(plan.id) }) { Text("Cancel") }
                 else FilledTonalButton(onClick = onRunNow) { Text("Run now") }
                 TextButton(onClick = onHistory) { Text("History") }
+                if (scheduled) when {
+                    waiting || (!busy && held != null) -> TextButton(onClick = { c.backups.skip(plan.id) }) { Text("Skip this run") }
+                    status.skipping != null -> TextButton(onClick = { c.backups.unskip(plan.id) }) { Text("Undo skip") }
+                    !busy && status.nextRun != null -> TextButton(onClick = { c.backups.skip(plan.id) }) { Text("Skip next") }
+                }
             }
         }
     }

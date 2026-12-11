@@ -1,9 +1,11 @@
 package com.trydent.files.core.autobackup
 
+import com.trydent.files.core.diag.DiagLog
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 import android.os.PersistableBundle
 import android.util.Log
 import com.trydent.files.core.vfs.FileSystems
@@ -37,19 +39,73 @@ class BackupScheduler(
     fun scheduleNext(plan: BackupPlan, from: Long = 0): Long? {
         if (!plan.enabled || plan.schedule.kind == ScheduleKind.Manual) {
             cancel(plan.id)
-            Log.i(TAG, "${plan.name}: no schedule, job ${jobId(plan.id)} cancelled")
+            DiagLog.i(TAG, "${plan.name}: no schedule, job ${jobId(plan.id)} cancelled")
             return null
         }
         // From now, not from [from]: a run that started before its due time (forced from the shell) would
         // otherwise skip that slot. A late run lands after its due time anyway, so missed cycles run once.
-        val due = plan.schedule.nextAfter(System.currentTimeMillis()) ?: run { cancel(plan.id); return null }
+        val due = nextDue(plan) ?: run { cancel(plan.id); return null }
         schedule(plan, due, deadlineFor(plan, due), null)
         return due
     }
 
+    /** The next due time after now, past the one the user skipped; a skip that has gone by is forgotten. */
+    fun nextDue(plan: BackupPlan): Long? {
+        val now = System.currentTimeMillis()
+        val due = plan.schedule.nextAfter(now) ?: return null
+        val st = store.loadState(plan.id)
+        if (st.skipDue == 0L) return due
+        if (st.skipDue <= now) { store.saveState(plan.id, st.copy(skipDue = 0)); return due }
+        return if (due == st.skipDue) plan.schedule.nextAfter(due) else due
+    }
+
+    /** The coming due time the user skipped, if it is still ahead. */
+    fun skipped(planId: String): Long? = store.loadState(planId).skipDue.takeIf { it > System.currentTimeMillis() }
+
     /** Looks again in [delayMs]: same due time and deadline, with [reason] shown as the plan's status. */
     fun scheduleRetry(plan: BackupPlan, due: Long, deadline: Long, delayMs: Long, reason: String?) {
         schedule(plan, due, deadline, reason, System.currentTimeMillis() + delayMs)
+    }
+
+    /**
+     * The plan's pending job, once its time has come, with what it still waits for; null when no job is
+     * pending or its time hasn't come. Android 15+ says which constraints hold it; before that we look ourselves.
+     */
+    fun heldBack(plan: BackupPlan): HeldBack? {
+        val scheduler = js ?: return null
+        val id = jobId(plan.id)
+        if (scheduler.getPendingJob(id) == null) return null
+        val st = store.loadState(plan.id)
+        val runAt = st.runAt.takeIf { it > 0 } ?: st.due
+        if (runAt <= 0 || runAt > System.currentTimeMillis()) return null
+        val unmetered = plan.conditions.network != NetworkRule.Any
+        val missing = if (Build.VERSION.SDK_INT >= 36) {
+            runCatching { scheduler.getPendingJobReasons(id).toList() }.getOrNull()?.let { words(it, unmetered) }
+        } else if (Build.VERSION.SDK_INT >= 35) {
+            runCatching { listOf(scheduler.getPendingJobReason(id)) }.getOrNull()?.let { words(it, unmetered) }
+        } else null
+        return HeldBack(st.due, runAt, missing ?: guessMissing(plan))
+    }
+
+    private fun words(reasons: List<Int>, unmetered: Boolean): List<String> = reasons.mapNotNull {
+        when (it) {
+            JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CHARGING -> "charging"
+            JobScheduler.PENDING_JOB_REASON_CONSTRAINT_DEVICE_IDLE -> "phone not in use"
+            JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CONNECTIVITY -> if (unmetered) "Wi-Fi" else "a network"
+            JobScheduler.PENDING_JOB_REASON_CONSTRAINT_BATTERY_NOT_LOW -> "battery not low"
+            JobScheduler.PENDING_JOB_REASON_CONSTRAINT_STORAGE_NOT_LOW -> "storage not low"
+            JobScheduler.PENDING_JOB_REASON_BACKGROUND_RESTRICTION -> "background use allowed"
+            JobScheduler.PENDING_JOB_REASON_APP_STANDBY, JobScheduler.PENDING_JOB_REASON_QUOTA,
+            JobScheduler.PENDING_JOB_REASON_JOB_SCHEDULER_OPTIMIZATION, JobScheduler.PENDING_JOB_REASON_DEVICE_STATE -> "Android to allow it"
+            else -> null
+        }
+    }.distinct()
+
+    /** Before Android 15: the plan's conditions that don't hold right now, as far as we can tell. */
+    private fun guessMissing(plan: BackupPlan): List<String> = buildList {
+        val c = plan.conditions
+        if (c.charging && context.getSystemService(android.os.BatteryManager::class.java)?.isCharging != true) add("charging")
+        if (c.idle && context.getSystemService(android.os.PowerManager::class.java)?.isInteractive == true) add("phone not in use")
     }
 
     fun cancel(planId: String) {
@@ -67,7 +123,7 @@ class BackupScheduler(
             val pending = scheduler.getPendingJob(id) != null
             if (!wanted && pending) cancel(p.id)
             else if (wanted && !pending) scheduleNext(p)
-            else if (wanted) Log.i(TAG, "${p.name}: job $id already pending")
+            else if (wanted) DiagLog.i(TAG, "${p.name}: job $id already pending")
         }
     }
 
@@ -94,9 +150,9 @@ class BackupScheduler(
                 else -> JobInfo.NETWORK_TYPE_UNMETERED
             },
         )
-        val result = try { scheduler.schedule(b.build()) } catch (e: Exception) { Log.w(TAG, "schedule failed", e); JobScheduler.RESULT_FAILURE }
-        store.loadState(plan.id).let { store.saveState(plan.id, it.copy(jobId = id, due = due, deadline = deadline, waitingReason = reason, swiftSince = if (reason == null) 0 else it.swiftSince)) }
-        Log.i(TAG, "${plan.name}: job $id ${if (result == JobScheduler.RESULT_SUCCESS) "scheduled" else "NOT scheduled"} " +
+        val result = try { scheduler.schedule(b.build()) } catch (e: Exception) { DiagLog.w(TAG, "schedule failed", e); JobScheduler.RESULT_FAILURE }
+        store.loadState(plan.id).let { store.saveState(plan.id, it.copy(jobId = id, due = due, deadline = deadline, waitingReason = reason, swiftSince = if (reason == null) 0 else it.swiftSince, runAt = runAt)) }
+        DiagLog.i(TAG, "${plan.name}: job $id ${if (result == JobScheduler.RESULT_SUCCESS) "scheduled" else "NOT scheduled"} " +
             "for ${java.util.Date(runAt)} (due ${java.util.Date(due)}${reason?.let { ", $it" } ?: ""})")
     }
 
