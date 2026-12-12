@@ -66,23 +66,28 @@ class CloudOAuth(private val context: Context, private val scope: CoroutineScope
                 kind.extraAuthParams.forEach { (k, v) -> appendQueryParameter(k, v) }
             }.build()
 
+        // A sign-in started again before the last one finished replaces it. The old one's cleanup
+        // below then leaves alone what belongs to this one: its loopback server and its saved request.
         waiting?.cancel()
         closeLoopback()
         val wait = CompletableDeferred<Uri>()
         waiting = wait
-        kind.loopbackPort?.let { startLoopback(it, wait) }
+        val server = kind.loopbackPort?.let { startLoopback(it, wait) }
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: Exception) {
-            waiting = null; closeLoopback()
+            if (waiting === wait) waiting = null
+            server?.let { closeLoopback(it) }
             throw FsException("No browser to sign in with", e)
         }
         val answer = try {
             withTimeout(10 * 60_000L) { wait.await() }
         } finally {
-            if (waiting === wait) waiting = null
-            closeLoopback()
-            prefs.edit().clear().apply()
+            server?.let { closeLoopback(it) }
+            if (waiting === wait) {
+                waiting = null
+                prefs.edit().clear().apply()
+            }
         }
         answer.getQueryParameter("error")?.let { e ->
             throw FsException(
@@ -157,11 +162,11 @@ class CloudOAuth(private val context: Context, private val scope: CoroutineScope
     // ---- Dropbox: loopback redirect ----
 
     /** Answers the browser's one request to http://localhost:[port]/ with a small page, and hands the URL to [wait]. */
-    private fun startLoopback(port: Int, wait: CompletableDeferred<Uri>) {
+    private fun startLoopback(port: Int, wait: CompletableDeferred<Uri>): ServerSocket {
         val server = try {
             ServerSocket(port, 4, InetAddress.getByName("127.0.0.1"))
         } catch (e: Exception) {
-            waiting = null
+            if (waiting === wait) waiting = null
             throw FsException("Port $port is busy, so Dropbox can't send the sign-in back. Try again in a minute.", e)
         }
         loopback = server
@@ -190,11 +195,19 @@ class CloudOAuth(private val context: Context, private val scope: CoroutineScope
                 // closed, or the browser connected and left
             }
         }
+        return server
     }
 
+    /** Closes the loopback server, whichever sign-in it belongs to. */
     private fun closeLoopback() {
         loopback?.let { runCatching { it.close() } }
         loopback = null
+    }
+
+    /** Closes [server] only: a newer sign-in may already be listening on its own. */
+    private fun closeLoopback(server: ServerSocket) {
+        runCatching { server.close() }
+        if (loopback === server) loopback = null
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")

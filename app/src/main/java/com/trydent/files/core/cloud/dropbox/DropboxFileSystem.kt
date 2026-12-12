@@ -16,6 +16,9 @@ import com.trydent.files.core.vfs.FileSystem
 import com.trydent.files.core.vfs.FsException
 import com.trydent.files.core.vfs.FsLocation
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -105,8 +108,8 @@ class DropboxFileSystem(
         override fun close() {
             if (finished) return
             finished = true
-            out.close()
             try {
+                out.close() // the last flush can fail too (a full cache): the temp file still goes
                 runBlocking(Dispatchers.IO) { send() }
             } finally {
                 tmp.delete()
@@ -160,16 +163,19 @@ class DropboxFileSystem(
     // ---- search and index ----
 
     override suspend fun searchNames(terms: List<String>, extensions: Set<String>, under: String?): List<FileItem> {
-        val query = terms.joinToString(" ").ifBlank { extensions.firstOrNull().orEmpty() }
-        if (query.isBlank()) return emptyList()
+        val exts = extensions.map { it.lowercase().removePrefix(".") }.filter { it.isNotEmpty() }.distinct()
+        // A search by type alone asks once per extension: one query can't name several.
+        val queries = terms.joinToString(" ").takeIf { it.isNotBlank() }?.let { listOf(it) } ?: exts
+        if (queries.isEmpty()) return emptyList()
         val within = under?.let { clean(it) }?.takeIf { it != "/" }.orEmpty()
-        return api.search(query, within, SEARCH_LIMIT).mapNotNull { e ->
+        val found = coroutineScope { queries.map { q -> async { api.search(q, within, SEARCH_LIMIT) } }.awaitAll() }
+        return found.flatten().mapNotNull { e ->
             val p = e.pathDisplay ?: return@mapNotNull null
             val name = e.name.lowercase()
             if (terms.any { it.lowercase() !in name }) return@mapNotNull null
-            if (extensions.isNotEmpty() && !e.isFolder && name.substringAfterLast('.', "") !in extensions.map { it.lowercase().removePrefix(".") }) return@mapNotNull null
+            if (exts.isNotEmpty() && !e.isFolder && name.substringAfterLast('.', "") !in exts) return@mapNotNull null
             if (e.tag != "file" && !e.isFolder) null else item(p, e)
-        }
+        }.distinctBy { it.location.path }
     }
 
     /** The whole of Dropbox in one recursive listing, grouped by folder. */

@@ -144,7 +144,7 @@ fun rememberDriveSignIn(onSignedIn: (DriveAccount) -> Unit = {}): (email: String
             val known = email?.let { c.drive.account(it) }
             val type = known?.microgType
             when {
-                email != null && type != null -> viaMicrog(email, type)
+                known != null && type != null -> viaMicrog(known.microgName ?: known.email, type)
                 email != null -> viaPlay(email)
                 else -> {
                     val microg = c.drive.microg.providers()

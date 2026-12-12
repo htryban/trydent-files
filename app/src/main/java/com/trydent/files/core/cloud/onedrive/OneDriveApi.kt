@@ -20,7 +20,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 
 @Serializable
-data class GraphParent(val id: String? = null, val path: String? = null)
+data class GraphParent(val id: String? = null, val path: String? = null, val driveId: String? = null)
 
 @Serializable
 data class GraphFolder(val childCount: Int? = null)
@@ -55,7 +55,7 @@ data class GraphUser(val id: String = "", val displayName: String? = null, val m
 data class GraphQuota(val used: Long = 0, val total: Long? = null)
 
 @Serializable
-private data class GraphDrive(val quota: GraphQuota? = null)
+private data class GraphDrive(val id: String = "", val quota: GraphQuota? = null)
 
 @Serializable
 private data class GraphUpload(val uploadUrl: String)
@@ -102,6 +102,17 @@ class OneDriveApi(tokens: TokenSource) {
             url = page.next
         }
         return out
+    }
+
+    /** The id of the user's own drive. */
+    suspend fun driveId(): String = json.decodeFromString(GraphDrive.serializer(), http.text("GET", "$GRAPH/me/drive?\$select=id")).id
+
+    /** The path of the folder with [id] in the user's drive, "/" for its root. */
+    suspend fun folderPath(id: String): String {
+        val f = json.decodeFromString(GraphItem.serializer(), http.text("GET", "$GRAPH/me/drive/items/$id?\$select=id,name,parentReference"))
+        val parent = f.parentReference?.path ?: return "/" // only the root has no parent
+        val dir = Uri.decode(parent.substringAfter("root:", "")).trimEnd('/')
+        return "$dir/${f.name}"
     }
 
     suspend fun rootId(): String = json.decodeFromString(GraphItem.serializer(), http.text("GET", "$GRAPH/me/drive/root?\$select=id")).id

@@ -4,7 +4,9 @@ import com.trydent.files.core.cloud.drive.TokenSource
 import com.trydent.files.core.vfs.FsException
 import kotlinx.coroutines.delay
 import java.io.IOException
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
@@ -24,7 +26,11 @@ class CloudHttp(
 ) {
     /**
      * Opens a connection and returns it once it has a 2xx answer (or one of [accept]); throws
-     * otherwise. [body] is sent as is. Reads are retried after network errors.
+     * otherwise. [body] is sent as is.
+     *
+     * After a network error only a request that's safe to send twice is sent again: GET and HEAD,
+     * or one the caller marks [idempotent] (Dropbox reads are POSTs). A write may have been carried
+     * out before the answer was lost, so it's resent only when it never reached the server.
      */
     suspend fun connect(
         method: String,
@@ -35,7 +41,7 @@ class CloudHttp(
         auth: Boolean = true,
         follow: Boolean = true,
         accept: Set<Int> = emptySet(),
-        retryWrite: Boolean = true,
+        idempotent: Boolean = method == "GET" || method == "HEAD",
     ): HttpURLConnection {
         var attempt = 0
         var renewed = false
@@ -75,15 +81,20 @@ class CloudHttp(
                 }
             } catch (e: IOException) {
                 conn.disconnect()
-                if (!retryWrite && method != "GET" || attempt >= 2) throw FsException(offline(e), e)
+                val unsent = e is UnknownHostException || e is ConnectException || e is NoRouteToHostException
+                if (!(idempotent || unsent) || attempt >= 2) throw FsException(offline(e), e)
                 delay(1000L shl attempt++)
             }
         }
     }
 
     /** One request whose answer is text. */
-    suspend fun text(method: String, url: String, body: ByteArray? = null, contentType: String? = null, headers: Map<String, String> = emptyMap(), accept: Set<Int> = emptySet()): String {
-        val conn = connect(method, url, body, contentType, headers, accept = accept)
+    suspend fun text(
+        method: String, url: String, body: ByteArray? = null, contentType: String? = null,
+        headers: Map<String, String> = emptyMap(), accept: Set<Int> = emptySet(),
+        idempotent: Boolean = method == "GET" || method == "HEAD",
+    ): String {
+        val conn = connect(method, url, body, contentType, headers, accept = accept, idempotent = idempotent)
         return try {
             conn.inputStream.bufferedReader().use { it.readText() }
         } finally {

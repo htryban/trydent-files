@@ -71,31 +71,31 @@ class DropboxApi(tokens: TokenSource) {
 
     // ---- reading ----
 
-    suspend fun account(): DbxAccount = json.decodeFromString(DbxAccount.serializer(), rpc("users/get_current_account", null))
+    suspend fun account(): DbxAccount = json.decodeFromString(DbxAccount.serializer(), read("users/get_current_account", null))
 
-    suspend fun usage(): DbxUsage = json.decodeFromString(DbxUsage.serializer(), rpc("users/get_space_usage", null))
+    suspend fun usage(): DbxUsage = json.decodeFromString(DbxUsage.serializer(), read("users/get_space_usage", null))
 
     suspend fun metadata(path: String): DbxEntry =
-        json.decodeFromString(DbxEntry.serializer(), rpc("files/get_metadata", buildJsonObject { put("path", api(path)) }))
+        json.decodeFromString(DbxEntry.serializer(), read("files/get_metadata", buildJsonObject { put("path", api(path)) }))
 
     /** Every entry of a folder, all pages; [recursive] reads the whole subtree. [progress]: entries read so far. */
     suspend fun list(path: String, recursive: Boolean = false, progress: (Int) -> Unit = {}): List<DbxEntry> {
         val out = ArrayList<DbxEntry>()
-        var page = json.decodeFromString(DbxList.serializer(), rpc("files/list_folder", buildJsonObject {
+        var page = json.decodeFromString(DbxList.serializer(), read("files/list_folder", buildJsonObject {
             put("path", api(path)); put("recursive", recursive); put("limit", 2000); put("include_deleted", false)
         }))
         while (true) {
             out += page.entries
             progress(out.size)
             if (!page.hasMore) return out
-            page = json.decodeFromString(DbxList.serializer(), rpc("files/list_folder/continue", buildJsonObject { put("cursor", page.cursor) }))
+            page = json.decodeFromString(DbxList.serializer(), read("files/list_folder/continue", buildJsonObject { put("cursor", page.cursor) }))
         }
     }
 
     /** Names matching [query] under [under] (all of Dropbox when blank), up to [limit]. */
     suspend fun search(query: String, under: String, limit: Int): List<DbxEntry> {
         val out = ArrayList<DbxEntry>()
-        var page = json.decodeFromString(DbxSearch.serializer(), rpc("files/search_v2", buildJsonObject {
+        var page = json.decodeFromString(DbxSearch.serializer(), read("files/search_v2", buildJsonObject {
             put("query", query)
             putJsonObject("options") {
                 put("path", api(under)); put("max_results", 100); put("file_status", "active"); put("filename_only", true)
@@ -105,7 +105,7 @@ class DropboxApi(tokens: TokenSource) {
             page.matches.mapNotNullTo(out) { it.metadata?.metadata }
             val cursor = page.cursor
             if (!page.hasMore || cursor == null || out.size >= limit) return out
-            page = json.decodeFromString(DbxSearch.serializer(), rpc("files/search/continue_v2", buildJsonObject { put("cursor", cursor) }))
+            page = json.decodeFromString(DbxSearch.serializer(), read("files/search/continue_v2", buildJsonObject { put("cursor", cursor) }))
         }
     }
 
@@ -134,7 +134,7 @@ class DropboxApi(tokens: TokenSource) {
             put("Dropbox-API-Arg", argHeader(buildJsonObject { put("path", api(path)) }))
             if (offset > 0) put("Range", "bytes=$offset-")
         }
-        val conn = http.connect("POST", "$CONTENT/files/download", headers = headers, contentType = "text/plain; charset=utf-8")
+        val conn = http.connect("POST", "$CONTENT/files/download", headers = headers, contentType = "text/plain; charset=utf-8", idempotent = true)
         ClosingInput(conn, conn.inputStream)
     }
 
@@ -169,7 +169,7 @@ class DropboxApi(tokens: TokenSource) {
             putJsonObject("resource") { put(".tag", "path"); put("path", api(path)) }
             put("format", "jpeg"); put("size", size); put("mode", "bestfit")
         }
-        val conn = http.connect("POST", "$CONTENT/files/get_thumbnail_v2", headers = mapOf("Dropbox-API-Arg" to argHeader(arg)), contentType = "text/plain; charset=utf-8")
+        val conn = http.connect("POST", "$CONTENT/files/get_thumbnail_v2", headers = mapOf("Dropbox-API-Arg" to argHeader(arg)), contentType = "text/plain; charset=utf-8", idempotent = true)
         try { conn.inputStream.use { it.readBytes() } } finally { conn.disconnect() }
     }
 
@@ -181,8 +181,15 @@ class DropboxApi(tokens: TokenSource) {
         put("autorename", false); put("mute", true)
     }
 
-    private suspend fun rpc(endpoint: String, body: JsonObject?): String =
-        http.text("POST", "$API/$endpoint", body?.toString()?.toByteArray(), if (body != null) "application/json" else null)
+    /**
+     * One RPC call. An endpoint without arguments gets the JSON `null`: with no body, Android's
+     * HttpURLConnection labels a POST as a form, and Dropbox turns that down.
+     */
+    private suspend fun rpc(endpoint: String, body: JsonObject?, idempotent: Boolean = false): String =
+        http.text("POST", "$API/$endpoint", (body?.toString() ?: "null").toByteArray(), "application/json", idempotent = idempotent)
+
+    /** An RPC call that only reads, so it's safe to send again after a network error. */
+    private suspend fun read(endpoint: String, body: JsonObject?): String = rpc(endpoint, body, idempotent = true)
 
     /** Dropbox's root is the empty string. */
     private fun api(path: String) = if (path == "/" || path.isEmpty()) "" else path.trimEnd('/')

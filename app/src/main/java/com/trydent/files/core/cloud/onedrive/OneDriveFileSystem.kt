@@ -1,5 +1,6 @@
 package com.trydent.files.core.cloud.onedrive
 
+import android.net.Uri
 import com.trydent.files.core.cloud.drive.TokenSource
 import com.trydent.files.core.cloud.oauth.CloudAccount
 import com.trydent.files.core.cloud.oauth.CloudBackend
@@ -15,7 +16,11 @@ import com.trydent.files.core.vfs.FileKind
 import com.trydent.files.core.vfs.FileSystem
 import com.trydent.files.core.vfs.FsException
 import com.trydent.files.core.vfs.FsLocation
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -23,6 +28,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * One OneDrive (personal or work/school) as a file system. Graph is path-addressed, so the app's
@@ -108,8 +114,8 @@ class OneDriveFileSystem(
         override fun close() {
             if (finished) return
             finished = true
-            out.close()
             try {
+                out.close() // the last flush can fail too (a full cache): the temp file still goes
                 runBlocking(Dispatchers.IO) { send() }
             } finally {
                 tmp.delete()
@@ -154,19 +160,33 @@ class OneDriveFileSystem(
     // ---- search and index ----
 
     override suspend fun searchNames(terms: List<String>, extensions: Set<String>, under: String?): List<FileItem> {
-        val query = terms.joinToString(" ").ifBlank { extensions.firstOrNull().orEmpty() }
-        if (query.isBlank()) return emptyList()
+        val exts = extensions.map { it.lowercase().removePrefix(".") }.filter { it.isNotEmpty() }.distinct()
+        // A search by type alone asks once per extension: one query can't name several.
+        val queries = terms.joinToString(" ").takeIf { it.isNotBlank() }?.let { listOf(it) } ?: exts
+        if (queries.isEmpty()) return emptyList()
         val within = under?.let { clean(it) }?.takeIf { it != "/" }
-        val exts = extensions.map { it.lowercase().removePrefix(".") }
-        return api.search(query, SEARCH_LIMIT).mapNotNull { f ->
-            if (f.deleted != null) return@mapNotNull null
-            val parent = f.parentReference?.path?.substringAfter("root:", "")?.let { android.net.Uri.decode(it) }?.ifEmpty { "/" } ?: return@mapNotNull null
-            val p = child(parent.trimEnd('/').ifEmpty { "/" }, f.name)
-            if (within != null && !p.startsWith("$within/")) return@mapNotNull null
-            val name = f.name.lowercase()
-            if (terms.any { it.lowercase() !in name }) return@mapNotNull null
-            if (exts.isNotEmpty() && !f.isFolder && name.substringAfterLast('.', "") !in exts) return@mapNotNull null
-            item(p, f)
+        val ownDrive = runCatching { api.driveId() }.getOrNull()
+        val folders = ConcurrentHashMap<String, Deferred<String?>>()
+        return coroutineScope {
+            val found = queries.map { q -> async { api.search(q, SEARCH_LIMIT) } }.awaitAll().flatten().distinctBy { it.id }
+            found.map { f ->
+                async {
+                    if (f.deleted != null) return@async null
+                    val name = f.name.lowercase()
+                    if (terms.any { it.lowercase() !in name }) return@async null
+                    if (exts.isNotEmpty() && !f.isFolder && name.substringAfterLast('.', "") !in exts) return@async null
+                    val ref = f.parentReference ?: return@async null
+                    // Something in another drive (shared with the user) has no path in this one.
+                    if (ref.driveId != null && ownDrive != null && !ref.driveId.equals(ownDrive, ignoreCase = true)) return@async null
+                    // Search results often come without the parent's path: look the folder up by id.
+                    val parent = ref.path?.let { Uri.decode(it.substringAfter("root:", "")).trimEnd('/').ifEmpty { "/" } }
+                        ?: ref.id?.let { id -> folders.computeIfAbsent(id) { async { runCatching { api.folderPath(id) }.getOrNull() } }.await() }
+                        ?: return@async null
+                    val p = child(parent.ifEmpty { "/" }, f.name)
+                    if (within != null && !p.startsWith("$within/")) return@async null
+                    item(p, f)
+                }
+            }.awaitAll().filterNotNull()
         }
     }
 

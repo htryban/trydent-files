@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.util.Log
+import com.topjohnwu.superuser.CallbackList
 import com.topjohnwu.superuser.Shell
 import com.topjohnwu.superuser.ipc.RootService
 import kotlinx.coroutines.CompletableDeferred
@@ -21,6 +22,7 @@ import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface RootState {
     /** Haven't asked su yet this session. */
@@ -130,6 +132,35 @@ class RootManager(private val context: Context) {
                 // newJob() (unlike Shell.cmd) collects no output unless given a list.
                 shell.newJob().add(cmd).to(ArrayList()).submit(Dispatchers.IO.asExecutor()) { r ->
                     if (cont.isActive) cont.resume(r.out)
+                }
+            }
+        } finally {
+            runCatching { shell.close() }
+        }
+    }
+
+    /**
+     * Runs [cmd], one simple command, in a throwaway root shell: for long work (cp -a of a big
+     * tree) that mustn't hold up the shared shell. Cancelling kills the command itself; closing
+     * the shell alone would leave it running on its own. Returns the command's own result.
+     */
+    suspend fun runIsolated(cmd: String): Shell.Result {
+        check(isGranted) { "Root access isn't granted" }
+        val shell = withContext(Dispatchers.IO) { Shell.Builder.create().setFlags(Shell.FLAG_MOUNT_MASTER).build() }
+        // The command runs in the background so the shell can say its pid first.
+        val pid = AtomicInteger(0)
+        val out = object : CallbackList<String>(Runnable::run, ArrayList()) {
+            override fun onAddElement(e: String) { pid.compareAndSet(0, e.trim().toIntOrNull() ?: -1) }
+        }
+        val err = ArrayList<String>()
+        return try {
+            suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation {
+                    pid.get().takeIf { it > 0 }?.let { Shell.cmd("kill $it 2>/dev/null").submit() }
+                    runCatching { shell.close() }
+                }
+                shell.newJob().add("$cmd & echo \$!; wait \$!").to(out, err).submit(Dispatchers.IO.asExecutor()) { r ->
+                    if (cont.isActive) cont.resume(r)
                 }
             }
         } finally {

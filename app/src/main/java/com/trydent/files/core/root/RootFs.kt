@@ -33,7 +33,16 @@ internal object RootFsProtocol {
     const val TX_EXISTS = TX_FS + 10
     const val TX_INFO = TX_FS + 11
     const val TX_SQL = TX_FS + 12
-    const val TX_LAST = TX_SQL
+    /** The next piece of a big answer (see [Blobs]). */
+    const val TX_MORE = TX_FS + 13
+    const val TX_LAST = TX_MORE
+
+    /**
+     * A Binder answer has to fit in about 1 MB, shared with every other call in flight. Answers
+     * that can grow without bound (a folder's listing, SQL rows) are packed into bytes and sent in
+     * pieces this big.
+     */
+    const val PIECE = 256 * 1024
 }
 
 /** Runs as root, in a process libsu starts with app_process. Not declared in the manifest. */
@@ -43,6 +52,7 @@ class RootFsService : RootService() {
 
 private class RootFsBinder(private val sqlTmp: File) : Binder() {
     private val fsService: IBinder by lazy { FileSystemManager.getService() }
+    private val blobs = Blobs()
 
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
         if (code == INTERFACE_TRANSACTION) {
@@ -56,7 +66,7 @@ private class RootFsBinder(private val sqlTmp: File) : Binder() {
                 RootFsProtocol.TX_FS -> { out.writeNoException(); out.writeStrongBinder(fsService) }
                 RootFsProtocol.TX_LIST -> {
                     val entries = Posix.list(data.readString()!!)
-                    out.writeNoException(); out.writeInt(entries.size); entries.forEach { it.writeTo(out) }
+                    blobs.send(out) { writeInt(entries.size); entries.forEach { it.writeTo(this) } }
                 }
                 RootFsProtocol.TX_STAT -> {
                     val e = Posix.stat(data.readString()!!)
@@ -106,13 +116,15 @@ private class RootFsBinder(private val sqlTmp: File) : Binder() {
                     val db = data.readString()!!
                     val queries = data.createStringArrayList()!!
                     val tables = SnapshotSql.query(sqlTmp, db, queries)
-                    out.writeNoException()
-                    out.writeInt(tables.size)
-                    tables.forEach { rows ->
-                        out.writeInt(rows.size)
-                        rows.forEach { row -> out.writeInt(row.size); row.forEach(out::writeString) }
+                    blobs.send(out) {
+                        writeInt(tables.size)
+                        tables.forEach { rows ->
+                            writeInt(rows.size)
+                            rows.forEach { row -> writeInt(row.size); row.forEach(::writeString) }
+                        }
                     }
                 }
+                RootFsProtocol.TX_MORE -> blobs.more(out, data.readLong(), data.readInt())
             }
         } catch (e: Throwable) {
             out.setDataPosition(0); out.setDataSize(0)
@@ -128,7 +140,7 @@ class RootFsClient(private val binder: IBinder) {
 
     val isAlive: Boolean get() = binder.isBinderAlive
 
-    fun list(path: String): List<RawEntry> = call(RootFsProtocol.TX_LIST, { writeString(path) }) {
+    fun list(path: String): List<RawEntry> = big(RootFsProtocol.TX_LIST, { writeString(path) }) {
         List(readInt()) { RawEntry.readFrom(this) }
     }
 
@@ -149,12 +161,36 @@ class RootFsClient(private val binder: IBinder) {
      * WAL, so the owner's live file is never opened). Each result is rows of text columns.
      */
     fun sql(db: String, queries: List<String>): List<List<List<String?>>> =
-        call(RootFsProtocol.TX_SQL, { writeString(db); writeStringList(queries) }) {
+        big(RootFsProtocol.TX_SQL, { writeString(db); writeStringList(queries) }) {
             List(readInt()) { List(readInt()) { List(readInt()) { readString() } } }
         }
 
     /** uid, pid and SELinux domain of the root process. */
     fun info(): Triple<Int, Int, String?> = call(RootFsProtocol.TX_INFO, {}) { Triple(readInt(), readInt(), readString()) }
+
+    /** A call whose answer comes through [Blobs]: fetches every piece, then reads the whole. */
+    private inline fun <T> big(code: Int, write: Parcel.() -> Unit, read: Parcel.() -> T): T {
+        var piece = call(code, write) { Blobs.Piece.readFrom(this) }
+        val bytes = if (piece.id == 0L) piece.bytes else {
+            val all = java.io.ByteArrayOutputStream(piece.total)
+            all.write(piece.bytes)
+            while (all.size() < piece.total) {
+                val at = all.size()
+                piece = call(RootFsProtocol.TX_MORE, { writeLong(piece.id); writeInt(at) }) { Blobs.Piece.readFrom(this) }
+                if (piece.bytes.isEmpty()) throw FsException("The root process lost part of an answer")
+                all.write(piece.bytes)
+            }
+            all.toByteArray()
+        }
+        val p = Parcel.obtain()
+        try {
+            p.unmarshall(bytes, 0, bytes.size)
+            p.setDataPosition(0)
+            return p.read()
+        } finally {
+            p.recycle()
+        }
+    }
 
     private inline fun <T> call(code: Int, write: Parcel.() -> Unit, read: Parcel.() -> T): T {
         val data = Parcel.obtain()
@@ -172,6 +208,44 @@ class RootFsClient(private val binder: IBinder) {
         } finally {
             data.recycle(); reply.recycle()
         }
+    }
+}
+
+/**
+ * Root side of answers too big for one Binder reply. The answer is written to a parcel and taken
+ * as bytes; the first [RootFsProtocol.PIECE] go back at once, and the rest wait under an id for
+ * [RootFsProtocol.TX_MORE]. An answer nobody fetches is dropped after a minute.
+ */
+internal class Blobs {
+    class Piece(val id: Long, val total: Int, val bytes: ByteArray) {
+        fun writeTo(p: Parcel) { p.writeLong(id); p.writeInt(total); p.writeByteArray(bytes) }
+        companion object {
+            fun readFrom(p: Parcel) = Piece(p.readLong(), p.readInt(), p.createByteArray() ?: ByteArray(0))
+        }
+    }
+
+    private class Held(val bytes: ByteArray, val at: Long)
+    private val held = java.util.concurrent.ConcurrentHashMap<Long, Held>()
+    private val ids = java.util.concurrent.atomic.AtomicLong(System.nanoTime() and 0xffffffffL)
+
+    fun send(out: Parcel, write: Parcel.() -> Unit) {
+        val p = Parcel.obtain()
+        val bytes = try { p.write(); p.marshall() } finally { p.recycle() }
+        val now = System.currentTimeMillis()
+        held.values.removeIf { now - it.at > 60_000 }
+        val piece = if (bytes.size <= RootFsProtocol.PIECE) Piece(0L, bytes.size, bytes) else {
+            val id = ids.incrementAndGet()
+            held[id] = Held(bytes, now)
+            Piece(id, bytes.size, bytes.copyOf(RootFsProtocol.PIECE))
+        }
+        out.writeNoException(); piece.writeTo(out)
+    }
+
+    fun more(out: Parcel, id: Long, from: Int) {
+        val h = held[id] ?: throw FsException("That answer is gone: try again")
+        val to = minOf(h.bytes.size, from + RootFsProtocol.PIECE)
+        if (to >= h.bytes.size) held.remove(id)
+        out.writeNoException(); Piece(id, h.bytes.size, h.bytes.copyOfRange(from, to)).writeTo(out)
     }
 }
 

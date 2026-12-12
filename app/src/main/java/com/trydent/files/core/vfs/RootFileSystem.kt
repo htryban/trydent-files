@@ -34,11 +34,14 @@ class RootFileSystem(private val root: RootManager) : FileSystem {
 
     override suspend fun move(src: String, dst: String) = io { root.fs().rename(src, dst) }
 
-    /** cp -a keeps owner, mode, timestamps and SELinux labels: what you want for system files. */
-    override suspend fun copyWithin(src: String, dst: String): Boolean = io {
-        val result = Shell.cmd("cp -a -- ${quote(src)} ${quote(dst)}").exec()
+    /**
+     * cp -a keeps owner, mode, timestamps and SELinux labels: what you want for system files. It
+     * runs in a shell of its own, so other root work goes on meanwhile and cancelling stops it.
+     */
+    override suspend fun copyWithin(src: String, dst: String): Boolean {
+        val result = root.runIsolated("cp -a -- ${quote(src)} ${quote(dst)}")
         if (!result.isSuccess) throw FsException(result.err.joinToString("\n").ifBlank { "cp failed" })
-        true
+        return true
     }
 
     override suspend fun openInput(path: String): InputStream = io { root.fs().fs.getFile(path).newInputStream() }

@@ -23,6 +23,11 @@ data class DriveAccount(
     val name: String? = null,
     /** Signed in through microG with this account type; null for Google Play services. */
     val microgType: String? = null,
+    /**
+     * The microG account it signed in with, when that isn't [email] exactly (Drive may spell the
+     * address differently, e.g. googlemail.com). Tokens are asked for under this name.
+     */
+    val microgName: String? = null,
 )
 
 /** How much of an account's storage is used. */
@@ -72,18 +77,18 @@ class DriveAccounts(context: Context, private val fss: FileSystems, private val 
     }
 
     /** Signed in through microG: [token] came from microG for [email]'s account of [type]. */
-    suspend fun signedInMicrog(email: String, type: String, token: String): DriveAccount = connect(token, type)
+    suspend fun signedInMicrog(email: String, type: String, token: String): DriveAccount = connect(token, type, email)
 
-    private suspend fun connect(token: String, microgType: String?): DriveAccount {
+    private suspend fun connect(token: String, microgType: String?, microgName: String? = null): DriveAccount {
         val about = DriveApi(TokenSource.fixed(token)).about()
         val email = about.user?.emailAddress ?: throw FsException("Couldn't read which Google account this is")
         if (microgType == null) auth.remember(email, token)
-        val account = DriveAccount(email, about.user.displayName, microgType)
+        val account = DriveAccount(email, about.user.displayName, microgType, microgName?.takeIf { it != email })
         val old = _accounts.value.firstOrNull { it.email == email }
         _accounts.update { list -> list.filterNot { it.email == email } + account }
         save()
         // A new account, or one that now signs in the other way: its file system needs the new token source.
-        if (old == null || old.microgType != microgType) fss.register(make(account))
+        if (old == null || old.microgType != microgType || old.microgName != account.microgName) fss.register(make(account))
         about.storageQuota?.let { q -> _storage.update { it + (email to q.toStorage()) } }
         return account
     }
@@ -102,13 +107,15 @@ class DriveAccounts(context: Context, private val fss: FileSystems, private val 
         save()
         fss.unregister(DriveFileSystem.idFor(email))
         val type = account?.microgType
-        if (type == null) auth.revoke(email) else microg.forget(email, type)
+        if (type == null) auth.revoke(email) else microg.forget(account.microgName ?: email, type)
     }
 
-    fun account(email: String): DriveAccount? = _accounts.value.firstOrNull { it.email == email }
+    /** By the address Drive gives, or by the microG account name (what a microG sign-in error names). */
+    fun account(email: String): DriveAccount? =
+        _accounts.value.firstOrNull { it.email == email } ?: _accounts.value.firstOrNull { it.microgName == email }
 
     private fun make(a: DriveAccount): DriveFileSystem {
-        val tokens = a.microgType?.let { microg.source(a.email, it) } ?: auth.source(a.email)
+        val tokens = a.microgType?.let { microg.source(a.microgName ?: a.email, it) } ?: auth.source(a.email)
         return DriveFileSystem(a.email, tokens, thumbs) {
             if (_accounts.value.size > 1) "Google Drive (${a.email})" else "Google Drive"
         }

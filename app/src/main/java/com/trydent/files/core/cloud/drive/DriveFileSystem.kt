@@ -282,29 +282,49 @@ class DriveFileSystem(
         val within = under?.let { clean(it) }?.takeIf { it != "/" }
         return coroutineScope {
             val pending = ConcurrentHashMap<String, Deferred<String?>>()
+            val listings = ConcurrentHashMap<String, Deferred<Boolean>>()
             found.map { f ->
                 async {
-                    val parent = f.parents?.firstOrNull()?.let { folderPath(it, this@coroutineScope, pending) } ?: "/$SHARED_WITH_ME"
-                    val path = child(parent, segment(f.name))
-                    if (within != null && !path.startsWith("$within/")) return@async null
-                    nodes.putIfAbsent(path, nodeOf(f))
+                    val parent = f.parents?.firstOrNull()?.let { folderPath(it, this@coroutineScope, pending, listings) } ?: "/$SHARED_WITH_ME"
+                    if (within != null && parent != within && !parent.startsWith("$within/")) return@async null
+                    // The path the folder's own listing gives it, so a second "beach.jpg" gets its ⁽²⁾ here too.
+                    val path = pathIn(parent, f.id, this@coroutineScope, listings)
+                        // Not in its folder's listing (shared from a folder that can't be opened): the plain
+                        // name, unless that path already stands for something else.
+                        ?: child(parent, segment(f.name)).takeIf { p -> nodes.putIfAbsent(p, nodeOf(f)).let { it == null || it.id == f.id } }
+                        ?: return@async null
                     item(path, f)
                 }
-            }.awaitAll().filterNotNull()
+            }.awaitAll().filterNotNull().distinctBy { it.location.path }
         }
     }
 
+    /**
+     * The path item [id] has in folder [parent], from its listing (listed once per search if it's
+     * not listed yet, or if an older listing doesn't have it).
+     */
+    private suspend fun pathIn(parent: String, id: String, scope: CoroutineScope, listings: ConcurrentHashMap<String, Deferred<Boolean>>): String? {
+        fun find() = listed[parent]?.firstOrNull { nodes[it]?.id == id }
+        find()?.let { return it }
+        val ok = listings.computeIfAbsent(parent) { scope.async { runCatching { list(parent) }.isSuccess } }.await()
+        return if (ok) find() else null
+    }
+
     /** Where folder [id] is, by walking up its parents; null if it can't be seen (shared from inside someone else's folder). */
-    private suspend fun folderPath(id: String, scope: CoroutineScope, pending: ConcurrentHashMap<String, Deferred<String?>>): String? {
+    private suspend fun folderPath(
+        id: String, scope: CoroutineScope,
+        pending: ConcurrentHashMap<String, Deferred<String?>>, listings: ConcurrentHashMap<String, Deferred<Boolean>>,
+    ): String? {
         folderPaths[id]?.let { return it }
         return pending.computeIfAbsent(id) {
             scope.async(start = CoroutineStart.LAZY) {
                 when {
                     id == myDriveId() -> "/$MY_DRIVE"
-                    else -> sharedDrives().firstOrNull { it.id == id }?.let { "/$SHARED_DRIVES/${segment(it.name)}" }
+                    else -> sharedDrives().firstOrNull { it.id == id }?.let { pathIn("/$SHARED_DRIVES", id, scope, listings) }
                         ?: runCatching { api.get(id, "id,name,parents") }.getOrNull()?.let { f ->
-                            val parent = f.parents?.firstOrNull()?.let { folderPath(it, scope, pending) } ?: "/$SHARED_WITH_ME"
-                            child(parent, segment(f.name))
+                            val parent = f.parents?.firstOrNull()?.let { folderPath(it, scope, pending, listings) } ?: "/$SHARED_WITH_ME"
+                            // If the listing can't be had, the plain name still finds it in most folders.
+                            pathIn(parent, id, scope, listings) ?: child(parent, segment(f.name))
                         }
                 }?.also { folderPaths[id] = it }
             }

@@ -8,6 +8,7 @@ import android.provider.MediaStore
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.util.Log
 import com.trydent.files.core.vfs.FileItem
 import com.trydent.files.core.vfs.FileKind
 import com.trydent.files.core.vfs.FileSystem
@@ -320,7 +321,8 @@ class SearchEngine(
             fs.searchNames(q.terms, q.extensions, start.path.takeIf { it != "/" })
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("TrydentSearch", "${fs.id}: server search failed", e)
             emptyList() // offline or signed out: the other results still show
         }
         if (found != null) {
