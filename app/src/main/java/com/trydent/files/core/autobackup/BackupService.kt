@@ -11,6 +11,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import com.trydent.files.TrydentApp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -57,15 +58,19 @@ class BackupService : Service() {
         val trigger = runCatching { RunTrigger.valueOf(intent.getStringExtra(EXTRA_TRIGGER).orEmpty()) }.getOrDefault(RunTrigger.Manual)
         val due = intent.getLongExtra(EXTRA_DUE, 0).takeIf { it > 0 }
         observe()
-        val job = scope.launch {
+        // This plan runs here already: a second start must not take its place (its end would stop the service mid-run).
+        if (synchronized(jobs) { jobs[planId]?.isActive == true }) return START_NOT_STICKY
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 m.execute(planId, trigger, due)
             } finally {
-                val empty = synchronized(jobs) { jobs.remove(planId); jobs.isEmpty() }
+                val empty = synchronized(jobs) { jobs.remove(planId, job); jobs.isEmpty() }
                 if (empty) stopSelfClean()
             }
         }
         synchronized(jobs) { jobs[planId] = job }
+        job.start()
         return START_NOT_STICKY
     }
 

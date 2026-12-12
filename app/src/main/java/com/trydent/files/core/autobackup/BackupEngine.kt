@@ -42,6 +42,9 @@ class BackupEngine(
     private val onActivity: (PlanActivity) -> Unit,
     /** Saves the phone's setup before the scan (upload plans with setup parts, root only). */
     private val setup: PhoneSetup? = null,
+    /** Where the folders went in the plan's last run, and how to keep this run's ([BackupPaths.planLayout]). */
+    private val savedLayout: FolderLayout? = null,
+    private val saveLayout: (FolderLayout) -> Unit = {},
 ) {
     private class Src(val fs: FileSystem, val loc: FsLocation, val canon: String, val rel: String, val skip: List<String>)
 
@@ -100,6 +103,8 @@ class BackupEngine(
     private lateinit var destRoot: String
     private var destCanon: String? = null
     private var excluded: List<String> = emptyList()
+    /** Each of the plan's folders' place inside the destination ([BackupPaths.planLayout]). */
+    private var layout: List<String> = emptyList()
     private var label = "the destination"
     private val download get() = plan.direction == PlanDirection.Download
     private var destFsId = ""
@@ -150,7 +155,7 @@ class BackupEngine(
         try {
             prepare()
             saveSetup()
-            moveOldLayout()
+            settleLayout()
             scan()
             DiagLog.i(TAG, "${plan.name}: scanned $filesSeen files, ${todos.size} to copy (${fmtBytes(bytesTotal)}), ${removals.size} to remove")
             copyAll()
@@ -187,6 +192,7 @@ class BackupEngine(
     // ---- setup ----
 
     private suspend fun prepare() {
+        layout = paths.planLayout(plan, savedLayout) { fileSystems.find(it.fsId)?.label ?: "Source" }
         if (download) { prepareDownload(); return }
         val dest = plan.destination ?: throw RunFailed("No destination is set")
         destFs = fileSystems.find(dest.fsId) ?: throw RunFailed("Can't reach the destination: it isn't connected any more")
@@ -194,10 +200,10 @@ class BackupEngine(
         destRoot = BackupPaths.clean(dest.path)
         if (dest.fsId == LocalFileSystem.ID || dest.fsId == RootFileSystem.ID) destCanon = paths.canon(dest)
         excluded = plan.sources.excluded.map { paths.canon(it) }
-        // A folder mirrored straight into the top of a connection or share would clean out the rest of it.
-        if (plan.mirrors && "" in paths.uploadLayout(plan.sources)) {
+        // A folder mirrored straight into the top of a connection, a share or a storage would clean out the rest of it.
+        if (plan.mirrors && !plan.sources.wholeDevice && "" in layout) {
             val segs = dest.path.trim('/').split('/').filter { it.isNotEmpty() }.size
-            if (segs == 0 || (dest.fsId.startsWith("smb:") && segs == 1)) {
+            if (segs == 0 || (dest.fsId.startsWith("smb:") && segs == 1) || (destCanon != null && paths.isStorageRoot(dest))) {
                 throw RunFailed("Deleting what's gone from the phone would clean out the top of $label. Pick a folder inside it.")
             }
         }
@@ -245,7 +251,7 @@ class BackupEngine(
 
     private fun downloadSources(): List<Src> {
         val locs = plan.sources.folders
-        val rels = DownloadPaths.layout(locs) { fileSystems.find(it.fsId)?.label ?: "Source" }
+        val rels = layout
         val out = ArrayList<Src>()
         locs.forEachIndexed { i, loc ->
             val fs = fileSystems.find(loc.fsId) ?: run { addError(loc.path, "isn't available"); return@forEachIndexed }
@@ -267,6 +273,52 @@ class BackupEngine(
     }
 
     /**
+     * Puts what earlier runs sent where this run's [layout] wants it, then remembers the layout. The
+     * first run with a saved layout moves backups of the older whole-path layout ([moveOldLayout]); later
+     * ones only move a folder that went straight into the destination into its own subfolder, once
+     * another folder joins the plan. Only what this plan sent ([records]) is moved.
+     */
+    private suspend fun settleLayout() {
+        if (!download && plan.sources.wholeDevice) return
+        val keys = plan.sources.folders.map { paths.sourceKey(it) }
+        val destKey = paths.destKey(plan.destination)
+        val old = savedLayout?.takeIf { it.dest == destKey }?.dirs
+        if (old == null) {
+            if (!download) moveOldLayout()
+        } else {
+            keys.forEachIndexed { i, k -> if (old[k] == "" && layout[i].isNotEmpty()) moveTopInto(layout[i]) }
+        }
+        records.save()
+        val now = FolderLayout(destKey, keys.zip(layout).toMap())
+        if (now != savedLayout) runCatching { saveLayout(now) }.onFailure { DiagLog.w(TAG, "${plan.name}: couldn't save the folder layout", it) }
+    }
+
+    /** What this plan sent straight into the destination goes into its subfolder [rel]. */
+    private suspend fun moveTopInto(rel: String) {
+        val ours = records.topNames()
+        val to = child(destRoot, rel)
+        try {
+            onActivity(PlanActivity.Preparing("Moving the earlier backup into place", runStarted))
+            ensureDir(to)
+            val there = destFs.list(to).mapTo(HashSet()) { it.name }
+            var moved = 0
+            var left = 0
+            for (item in destFs.list(destRoot)) {
+                val name = item.name
+                if (name == "." || name == ".." || name == MARKER || name == rel || name !in ours) continue
+                currentCoroutineContext().ensureActive()
+                if (name in there || !destFs.move(item.path, child(to, name))) { left++; continue }
+                records.rename(name, "$rel/$name")
+                moved++
+            }
+            DiagLog.i(TAG, "${plan.name}: moved $moved items into $rel, $left left")
+        } catch (e: CancellationException) { throw e
+        } catch (e: Exception) {
+            DiagLog.w(TAG, "${plan.name}: couldn't move the backup into $rel; it's copied anew", e)
+        }
+    }
+
+    /**
      * Backups made before a chosen folder's contents went straight into the destination kept the
      * phone's whole path (Internal storage/Videos/…/Normal). Moves what's there into the new place
      * on the server, so nothing is copied again, and takes away the folders that leaves empty.
@@ -274,11 +326,12 @@ class BackupEngine(
      */
     private suspend fun moveOldLayout() {
         if (download || plan.sources.wholeDevice) return
-        val rels = paths.uploadLayout(plan.sources)
+        val rels = layout
         plan.sources.folders.forEachIndexed { i, loc ->
             val oldRel = paths.relativeFor(loc)
             val newRel = rels[i]
-            if (oldRel == newRel) return@forEachIndexed
+            // Only a folder this plan sent; another plan may use the same destination.
+            if (oldRel == newRel || !records.hasUnder(oldRel)) return@forEachIndexed
             val from = child(destRoot, oldRel)
             val to = if (newRel.isEmpty()) destRoot else child(destRoot, newRel)
             try {
@@ -327,7 +380,7 @@ class BackupEngine(
                 add(FsLocation(RootFileSystem.ID, "/data/media/0/Android/obb"))
             }
         }
-        val rels = paths.uploadLayout(s)
+        val rels = layout
         s.folders.forEachIndexed { i, loc -> add(loc, rel = rels[i]) }
         // The staged phone setup goes to "Phone setup" in the destination, whatever its path here.
         if (setupSaved && setup != null) {

@@ -96,8 +96,24 @@ class Version private constructor(private val nums: List<Int>, private val pre: 
             pre == other.pre -> 0
             pre == null -> 1
             other.pre == null -> -1
-            else -> pre.compareTo(other.pre)
+            else -> comparePre(pre, other.pre)
         }
+    }
+
+    /** Pre-release tags part by part, numbers as numbers (beta.10 after beta.9), as semver orders them. */
+    private fun comparePre(a: String, b: String): Int {
+        val x = a.split('.'); val y = b.split('.')
+        for (i in 0 until minOf(x.size, y.size)) {
+            val n = x[i].toLongOrNull(); val m = y[i].toLongOrNull()
+            val c = when {
+                n != null && m != null -> n.compareTo(m)
+                n != null -> -1
+                m != null -> 1
+                else -> x[i].compareTo(y[i])
+            }
+            if (c != 0) return c
+        }
+        return x.size.compareTo(y.size)
     }
 
     companion object {

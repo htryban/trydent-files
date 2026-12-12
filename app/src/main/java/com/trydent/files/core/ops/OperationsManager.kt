@@ -443,12 +443,15 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
     /** Copy or move [items] into [dest] (paste, the other pane, drag and drop). */
     fun transfer(items: List<FileItem>, dest: FsLocation, move: Boolean, fromClipboard: Boolean = false) {
         if (items.isEmpty()) return
-        if (busy) { message("Another operation is still running"); return }
+        if (busy || preparing) { message("Another operation is still running"); return }
         if (_conflict.value != null) return
-        scope.launch {
+        // Until this paste has started (or was called off), another one waits: both would share the job and journal.
+        preparing = true
+        scope.launch { try {
             // Names already taken in the destination: ask whether to replace them, keep both or skip.
             val found = runCatching { conflicts(items, dest, move) }.getOrElse { emptyMap() }
             if (found.isEmpty()) {
+                if (busy) { message("Another operation is still running"); return@launch }
                 runTransfer(items, dest, move, fromClipboard, null)
                 return@launch
             }
@@ -465,8 +468,11 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
             runTransfer(items, dest, move, fromClipboard, null, found.mapValues { (_, c) ->
                 if (choice == ConflictChoice.Replace && !c.replaceable) ConflictChoice.KeepBoth else choice
             })
-        }
+        } finally { preparing = false } }
     }
+
+    /** A paste is checking names or waiting on the conflict prompt ([transfer]). */
+    @Volatile private var preparing = false
 
     /** A name in the destination that an item of a paste would take. */
     private class Clash(val name: String, val replaceable: Boolean)
@@ -525,6 +531,7 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
             startJournal(InterruptedJob(
                 kind = if (move) JobKind.Move else JobKind.Copy, subject = subject, destLabel = where,
                 startedAt = System.currentTimeMillis(), sources = items.map { it.location.toJ() }, dest = dest.toJ(), targets = targets.toList(),
+                clashes = items.indices.map { clashes[it]?.name },
             ))
             val p = MutableStateFlow(OpProgress(title = "$verb ${plural(items.size)}", notifyTitle = "$verb $subject to $where"))
             val forward = launch {
@@ -590,8 +597,11 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                         }
                     }
                     if (replacing != null && target.name != replacing) {
-                        destFs.delete(dest.child(replacing).path)
+                        // A continue may find the old one gone already (cut off between these two steps).
+                        if (destFs.exists(dest.child(replacing).path)) destFs.delete(dest.child(replacing).path)
                         destFs.rename(target.path, replacing)
+                        targets[i] = replacing
+                        journal.update(force = true) { it.copy(targets = targets.toList()) }
                     }
                     if (move) item.location.parent?.let { _changes.tryEmit(it) }
                 }
@@ -649,11 +659,16 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
             val keep = (action == "continue" || !r.canRestart) && r.canContinue
             // Sources that are still there; for a move, one that's gone was moved already.
             val found = ArrayList<FileItem>(); val targets = ArrayList<String?>()
+            // The answers to the conflict prompt hold for the rest of the job: a skipped item stays skipped.
+            val clashes = HashMap<Int, ConflictChoice>()
             var skipped = 0
             r.sources.forEachIndexed { i, src ->
                 val loc = src.toLocation()
                 val item = runCatching { fss[loc].stat(loc.path) }.getOrNull()
-                if (item != null) { found += item; targets += r.targets.getOrNull(i) }
+                if (item != null) {
+                    r.clashes.getOrNull(i)?.let { c -> runCatching { ConflictChoice.valueOf(c) }.getOrNull() }?.let { clashes[found.size] = it }
+                    found += item; targets += r.targets.getOrNull(i)
+                }
                 else if (r.kind == JobKind.Move) Log.i(TAG, "continue: ${loc.path} is gone, moved already")
                 else { skipped++; Log.i(TAG, "resume: source ${loc.path} no longer exists") }
             }
@@ -664,7 +679,7 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                     runTransfer(found, dest, r.kind == JobKind.Move, false, Resume(targets, keep, r.currentTarget, skipped,
                         // Start over deletes only targets whose source is still there: with the source gone, the
                         // target is the only copy left.
-                        if (keep) emptyList() else targets.filterNotNull()))
+                        if (keep) emptyList() else targets.filterNotNull()), clashes)
                 }
                 JobKind.Delete -> {
                     if (found.isEmpty()) { done("Deleted"); journal.discard(); return@withContext }

@@ -131,7 +131,9 @@ class BackupScheduler(
         val scheduler = js ?: return
         val id = jobId(plan.id)
         val c = plan.conditions
-        val remote = fileSystems.find(plan.destination?.fsId.orEmpty())?.isRemote ?: true
+        // A download's far side is its sources; its destination is the phone.
+        val remote = if (plan.direction == PlanDirection.Download) plan.sources.folders.any { fileSystems.find(it.fsId)?.isRemote ?: true }
+        else fileSystems.find(plan.destination?.fsId.orEmpty())?.isRemote ?: true
         val b = JobInfo.Builder(id, ComponentName(context, BackupJobService::class.java))
             .setMinimumLatency((runAt - System.currentTimeMillis()).coerceAtLeast(0))
             .setPersisted(true)

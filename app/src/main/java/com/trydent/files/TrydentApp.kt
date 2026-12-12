@@ -138,10 +138,12 @@ class AppContainer(val context: Context) {
     val audio = AudioController(context) { ops.message(it) }
     /** The built-in video player: its session and in-process ExoPlayer, while a video is open. */
     val video = VideoController(context, fileSystems) { ops.message(it) }
-    /** In-app updates from GitHub Releases; its state feeds Home's banner and Settings › About. */
-    val updater = Updater(context, settings, ops, scope)
     /** Scheduled backups to network shares, clouds and other volumes. */
     val backups: Backups = BackupManager(context, fileSystems, root, storage, ops, scope)
+    /** In-app updates from GitHub Releases; its state feeds Home's banner and Settings › About. */
+    val updater = Updater(context, settings, ops, scope) {
+        backups.status.value.values.any { it.activity !is com.trydent.files.core.autobackup.PlanActivity.Idle && it.activity !is com.trydent.files.core.autobackup.PlanActivity.Waiting }
+    }
 
     init {
         com.trydent.files.core.ops.TransferNotifications.watch(context.applicationContext as android.app.Application, ops, scope)

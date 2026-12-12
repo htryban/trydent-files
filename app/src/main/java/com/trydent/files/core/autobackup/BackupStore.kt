@@ -30,7 +30,16 @@ data class PlanState(
     val triesEntry: Long = 0,
     /** A coming due time the user chose to skip (0 = none): the job goes to the one after it. */
     val skipDue: Long = 0,
+    /** Times in a row Android stopped a run inside the job ([BackupManager.jobStopped]); it gives up at a few. */
+    val inlineStops: Int = 0,
 )
+
+/**
+ * Where a plan's folders went in its last run (source key -> folder inside the destination, "" for
+ * straight into it), so later runs keep them there ([BackupPaths.planLayout]). Only for [dest].
+ */
+@Serializable
+data class FolderLayout(val dest: String = "", val dirs: Map<String, String> = emptyMap())
 
 /**
  * Everything the backups keep on disk, under filesDir/autobackup. The service and the job may run in a
@@ -89,6 +98,14 @@ class BackupStore(context: Context) {
 
     /** Where the phone setup of a plan is staged (see [PhoneSetup]); removed with the plan. */
     fun setupDir(id: String) = File(planDir(id), "setup")
+
+    fun loadLayout(id: String): FolderLayout? = synchronized(lock) {
+        runCatching { json.decodeFromString(FolderLayout.serializer(), File(planDir(id), "layout.json").readText()) }.getOrNull()
+    }
+
+    fun saveLayout(id: String, layout: FolderLayout) = synchronized(lock) {
+        writeAtomic(File(planDir(id), "layout.json")) { it.write(json.encodeToString(FolderLayout.serializer(), layout)) }
+    }
 
     fun records(id: String) = ChangeRecords(File(planDir(id), "sent.tsv"))
 
@@ -158,6 +175,21 @@ class ChangeRecords(private val file: File) {
             map[if (to.isEmpty()) rest else "$to/$rest"] = map.remove(k)!!
         }
         if (moved.isNotEmpty()) dirty = true
+    }
+
+    /** Whether anything was sent under folder [prefix]. */
+    fun hasUnder(prefix: String): Boolean {
+        val p = "$prefix/"
+        return map.keys.any { it.startsWith(p) }
+    }
+
+    /** The names at the top of the destination that hold something this plan sent. */
+    fun topNames(): Set<String> = map.keys.mapTo(HashSet()) { it.substringBefore('/') }
+
+    /** The file or folder [from] was moved to [to] in the backup. */
+    fun rename(from: String, to: String) {
+        map.remove(from)?.let { map[to] = it; dirty = true }
+        if (hasUnder(from)) moveUnder(from, to)
     }
 
     val size: Int get() = map.size

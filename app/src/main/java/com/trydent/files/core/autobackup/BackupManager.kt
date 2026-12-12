@@ -272,7 +272,8 @@ class BackupManager(
         val id = plan.id
         awaitRoot()
         refreshVolumes()
-        val engine = BackupEngine(fileSystems, BackupPaths(storage.primaryPath, volumes), store.records(id), root.isGranted, { act -> report(id, act) }, PhoneSetup(root, store.setupDir(id)))
+        val engine = BackupEngine(fileSystems, BackupPaths(storage.primaryPath, volumes), store.records(id), root.isGranted, { act -> report(id, act) }, PhoneSetup(root, store.setupDir(id)),
+            store.loadLayout(id)) { store.saveLayout(id, it) }
         setActivity(id, PlanActivity.Scanning(0, System.currentTimeMillis()))
         val download = plan.direction == PlanDirection.Download
         DiagLog.i(TAG, "${plan.name}: start (${trigger.name}) ${if (download) "from" else "to"} ${destinationLabel(plan)}")
@@ -280,6 +281,8 @@ class BackupManager(
         DiagLog.i(TAG, "${plan.name}: ${run.result} checked=${run.filesChecked} copied=${run.filesCopied} bytes=${run.bytesCopied} " +
             "deleted=${run.filesDeleted} freed=${run.filesFreed}/${run.bytesFreed} errors=${run.errorCount}${run.message?.let { " ($it)" } ?: ""}")
         withContext(NonCancellable + Dispatchers.IO) {
+            // The run came to its end (not stopped by Android): the count of stops starts again.
+            if (run.result != RunResult.Cancelled) store.loadState(id).let { if (it.inlineStops != 0) store.saveState(id, it.copy(inlineStops = 0)) }
             val current = plan(id) ?: plan
             recordRun(current, run)
             plan.destination?.let { ops.notifyChanged(it) }
@@ -426,8 +429,19 @@ class BackupManager(
         if (plan == null) { scheduler.cancel(planId); return }
         when {
             soon -> {
+                // A run that never fits in one job (a file longer than its time) would start over for ever: after a
+                // few stops in a row it waits for its next time, when the service may be allowed again.
                 val now = System.currentTimeMillis()
-                scheduler.scheduleRetry(plan, now, BackupScheduler.deadlineFor(plan, now), SOON_MS, null)
+                val st = store.loadState(planId)
+                val stops = st.inlineStops + 1
+                if (stops >= MAX_INLINE_STOPS) {
+                    DiagLog.w(TAG, "${plan.name}: stopped inside the job $stops times in a row; waiting for the next time")
+                    store.saveState(planId, st.copy(inlineStops = 0))
+                    scheduler.scheduleNext(plan, st.due)
+                } else {
+                    store.saveState(planId, st.copy(inlineStops = stops))
+                    scheduler.scheduleRetry(plan, now, BackupScheduler.deadlineFor(plan, now), SOON_MS, null)
+                }
             }
             a is After.Next -> scheduler.scheduleNext(plan, a.from)
             a is After.Retry -> scheduler.scheduleRetry(plan, a.due, a.deadline, a.delayMs, a.reason)
@@ -514,8 +528,8 @@ class BackupManager(
     override fun destinationPathFor(source: FsLocation): String =
         BackupPaths(storage.primaryPath, volumes).relativeFor(source)
 
-    override fun destinationPathsFor(sources: BackupSources): List<String> =
-        BackupPaths(storage.primaryPath, volumes).uploadLayout(sources)
+    override fun folderLayout(plan: BackupPlan): List<String> =
+        BackupPaths(storage.primaryPath, volumes).planLayout(plan, store.loadLayout(plan.id)) { fileSystems.find(it.fsId)?.label ?: "Source" }
 
     /**
      * What the notification says after "To" (for a download, after "From": the connections and
@@ -547,6 +561,8 @@ class BackupManager(
         const val SWIFT_RETRY_MS = 5 * 60_000L
         const val SWIFT_MAX_WAIT_MS = 3 * 60 * 60_000L
         const val SOON_MS = 2 * 60_000L
+        /** Stops of a run inside the job in a row before it waits for the plan's next time. */
+        const val MAX_INLINE_STOPS = 3
         /** Above the connection's own limits (30 s per request, then a reconnect), so its error is what shows. */
         const val PROBE_TIMEOUT_MS = 120_000L
     }

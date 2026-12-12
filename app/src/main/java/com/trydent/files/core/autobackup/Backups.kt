@@ -65,6 +65,6 @@ interface Backups {
     /** Where [source] goes inside the plan's destination, relative to it (for showing the layout). */
     fun destinationPathFor(source: com.trydent.files.core.vfs.FsLocation): String
 
-    /** Where each of [sources]' chosen folders goes inside the destination ("" for straight into it). */
-    fun destinationPathsFor(sources: BackupSources): List<String>
+    /** Where each of [plan]'s chosen folders goes inside the destination ("" for straight into it), as its next run does. */
+    fun folderLayout(plan: BackupPlan): List<String>
 }

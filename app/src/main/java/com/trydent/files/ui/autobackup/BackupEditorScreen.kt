@@ -303,7 +303,7 @@ private fun BackupEditorContent(planId: String?, template: BackupTemplate?, exis
             val dest = draft.destination
             val first = if (src.wholeDevice) FsLocation(LocalFileSystem.ID, primary) else src.folders.firstOrNull()
             if (dest != null && first != null) {
-                val rel = if (src.wholeDevice) c.backups.destinationPathFor(first) else c.backups.destinationPathsFor(src).first()
+                val rel = if (src.wholeDevice) c.backups.destinationPathFor(first) else remember(draft) { c.backups.folderLayout(draft) }.first()
                 val name = if (src.wholeDevice) "Whole phone" else first.name
                 val base = destinationText(c, draft)
                 val text = when {

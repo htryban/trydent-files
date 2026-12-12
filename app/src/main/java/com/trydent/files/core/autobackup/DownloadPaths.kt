@@ -25,6 +25,31 @@ object DownloadPaths {
         }
     }
 
+    /**
+     * [names] (each source's own subfolder name, from [layout] with flat off) adjusted to the places the
+     * sources had in the last run ([saved], by source key): a source keeps its old folder, unless it went
+     * straight into the destination and is no longer alone ([flat] false). Sources without a place get
+     * their name, with " (2)" added if it is taken.
+     */
+    fun stable(keys: List<String>, names: List<String>, flat: Boolean, saved: Map<String, String>): List<String> {
+        if (keys.none { it in saved }) return if (flat) names.map { "" } else names
+        val out = arrayOfNulls<String>(keys.size)
+        val used = HashSet<String>()
+        keys.forEachIndexed { i, k ->
+            val s = saved[k] ?: return@forEachIndexed
+            if ((s.isNotEmpty() || flat) && used.add(s.lowercase())) out[i] = s
+        }
+        return out.mapIndexed { i, s ->
+            s ?: run {
+                val base = names[i]
+                var name = base
+                var n = 2
+                while (!used.add(name.lowercase())) name = "$base (${n++})"
+                name
+            }
+        }
+    }
+
     /** "RAFT/Music", or just "RAFT" for the top of a connection. */
     fun sourceText(loc: FsLocation, fsLabel: String): String {
         val rest = loc.path.trim('/')

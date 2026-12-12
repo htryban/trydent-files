@@ -28,6 +28,8 @@ class Updater(
     private val settings: SettingsRepository,
     private val ops: OperationsManager,
     private val scope: CoroutineScope,
+    /** Whether a backup is running now (installing would cut it off too). */
+    private val backupRunning: () -> Boolean = { false },
 ) {
     private val context = context.applicationContext
     private val store = UpdateStore(context)
@@ -110,8 +112,8 @@ class Updater(
     /** Downloads, verifies and installs the offered version. */
     fun install() {
         val offer = _state.value.offer ?: return
-        // Installing restarts the app and would cut a running transfer off.
-        if (ops.running.value) { ops.message("Finish or cancel the transfer first, then update"); return }
+        // Installing restarts the app and would cut a running transfer or backup off.
+        blocker()?.let { ops.message(it); return }
         // Checked and marked busy before the coroutine starts, so a double tap (or a resume racing a tap)
         // can't start a second download and install session for the same APK.
         if (_state.value.install.busy || work?.isActive == true) return
@@ -131,6 +133,8 @@ class Updater(
             }
             _state.update { it.copy(install = InstallPhase.Verifying) }
             installer.verify(apk)
+            // Something may have started while the APK downloaded.
+            blocker()?.let { installFailed(it); return }
             _state.update { it.copy(install = InstallPhase.Installing) }
             installer.commit(apk)
         } catch (e: CancellationException) {
@@ -167,6 +171,13 @@ class Updater(
         val i = confirmIntent ?: return
         runCatching { context.startActivity(Intent(i).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             .onFailure { installFailed("Couldn't open the installer: ${it.message}") }
+    }
+
+    /** Why the update can't be installed right now, or null. */
+    private fun blocker(): String? = when {
+        ops.running.value -> "Finish or cancel the transfer first, then update"
+        backupRunning() -> "Wait for the backup to finish, or stop it, then update"
+        else -> null
     }
 
     fun installFailed(message: String) = _state.update { it.copy(install = InstallPhase.Failed(message)) }

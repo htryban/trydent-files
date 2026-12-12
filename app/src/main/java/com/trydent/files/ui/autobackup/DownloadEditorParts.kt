@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -89,7 +90,7 @@ fun DownloadSections(draft: BackupPlan, volumes: List<Volume>, update: ((BackupP
     }
     val dest = draft.destination
     if (dest != null && folders.isNotEmpty()) {
-        val rels = DownloadPaths.layout(folders) { c.fileSystems.find(it.fsId)?.label ?: "Source" }
+        val rels = remember(draft) { c.backups.folderLayout(draft) }
         val to = dest.displayPath(volumes).replace(" › ", "/")
         Column(Modifier.padding(start = 8.dp, top = 8.dp)) {
             folders.forEachIndexed { i, f ->

@@ -32,6 +32,8 @@ data class InterruptedJob(
     val dest: JLoc? = null,
     /** The top-level names this job chose in [dest], one per source; null where none was chosen yet. */
     val targets: List<String?> = emptyList(),
+    /** What the user chose for each source whose name was taken ([ConflictChoice] names), one per source; null for none. */
+    val clashes: List<String?> = emptyList(),
     /** A compress job's file name (the one it chose, once chosen). */
     val zipName: String = "",
     val bytesDone: Long = 0,

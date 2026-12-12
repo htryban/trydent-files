@@ -2,6 +2,7 @@ package com.trydent.files.core.autobackup
 
 import com.trydent.files.core.storage.Volume
 import com.trydent.files.core.vfs.FsLocation
+import com.trydent.files.core.vfs.LocalFileSystem
 import com.trydent.files.core.vfs.RootFileSystem
 
 /**
@@ -51,6 +52,30 @@ class BackupPaths(private val primary: String, private val volumes: List<Volume>
         if (sources.wholeDevice) return sources.folders.map { relativeFor(it) }
         val flat = sources.folders.size == 1 && sources.setup.isEmpty()
         return DownloadPaths.layout(sources.folders, flat) { relativeFor(it).substringAfterLast('/') }
+    }
+
+    /** A source's name in a [FolderLayout]: the same place reached through local or root is one key. */
+    fun sourceKey(loc: FsLocation): String =
+        if (loc.fsId == LocalFileSystem.ID || loc.fsId == RootFileSystem.ID) canon(loc) else "${loc.fsId}:${clean(loc.path)}"
+
+    /** Which destination a [FolderLayout] was made for. */
+    fun destKey(dest: FsLocation?): String = dest?.let { "${it.fsId}:${clean(it.path)}" }.orEmpty()
+
+    /**
+     * Where each of [plan]'s folders goes inside its destination ("" for straight into it), for uploads and
+     * downloads alike. Once a plan has run, a folder keeps the place [saved] says it had, so taking a folder
+     * out of a plan never moves the others (two folders down to one stays in subfolders). Only a folder
+     * that went straight into the destination gets a subfolder of its own when another one joins it.
+     */
+    fun planLayout(plan: BackupPlan, saved: FolderLayout?, rootLabel: (FsLocation) -> String): List<String> {
+        val s = plan.sources
+        if (plan.direction == PlanDirection.Upload && s.wholeDevice) return uploadLayout(s)
+        val download = plan.direction == PlanDirection.Download
+        val flat = if (download) s.folders.size <= 1 else s.folders.size == 1 && s.setup.isEmpty()
+        val names = if (download) DownloadPaths.layout(s.folders, false, rootLabel)
+        else DownloadPaths.layout(s.folders, false) { relativeFor(it).substringAfterLast('/') }
+        val old = saved?.takeIf { it.dest == destKey(plan.destination) }?.dirs.orEmpty()
+        return DownloadPaths.stable(s.folders.map { sourceKey(it) }, names, flat, old)
     }
 
     companion object {
