@@ -129,9 +129,9 @@ fun layoutTreemap(
             if (r.width <= 1f || r.height <= 1f) continue
             // A chain of single folders is one frame: "backups › apps › local" costs one level.
             var node = e.node
-            var label = node.name
+            var label = node.title
             if (node.isFolder) while (node.children.size == 1 && node.children[0].isFolder) {
-                node = node.children[0]; label += " › " + node.name
+                node = node.children[0]; label += " › " + node.title
             }
             val dom = node.dominant
             val big = depth == 0

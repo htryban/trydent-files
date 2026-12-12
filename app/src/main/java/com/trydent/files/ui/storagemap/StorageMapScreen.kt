@@ -83,6 +83,7 @@ import com.trydent.files.ui.components.TipIconButton
 import com.trydent.files.core.root.RootState
 import com.trydent.files.core.storage.SNode
 import com.trydent.files.core.storage.ScanResult
+import com.trydent.files.core.storage.StorageMapHolder
 import com.trydent.files.core.storage.TypeGroup
 import com.trydent.files.core.storage.Volume
 import com.trydent.files.core.util.Format
@@ -95,6 +96,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private fun count(n: Long) = "%,d".format(n)
+
+private const val UNCOUNTED_MIN = 1_000_000_000L
+
+/** Size of the partition [path] is on (for internal storage, the whole data partition). */
+private fun dataPartitionBytes(path: String): Long = runCatching { android.os.StatFs(path).totalBytes }.getOrDefault(0L)
 
 private fun ago(ms: Long, now: Long): String {
     val s = (now - ms) / 1000
@@ -137,10 +143,11 @@ fun StorageMapScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val holder = c.storageMap
-    val volumes by holder.volumes.collectAsStateWithLifecycle()
+    val realVolumes by holder.volumes.collectAsStateWithLifecycle()
     val rootState by c.root.state.collectAsStateWithLifecycle()
     val progress by holder.progress.collectAsStateWithLifecycle()
     val rooted = rootState is RootState.Granted
+    val volumes = remember(realVolumes, rooted) { realVolumes + listOfNotNull(holder.systemVolume()?.takeIf { rooted }) }
     val colors = rememberGroupColors()
     val actions = rememberFileActionsState()
     var mapMode by rememberSaveable { mutableStateOf(true) }
@@ -229,11 +236,15 @@ fun StorageMapScreen() {
                         volume = volume, scanning = scanning, error = holder.error,
                         files = progress?.files ?: 0, current = progress?.current, fraction = progress?.fraction,
                         base = if (useRoot && volume?.primary == true) "/data/media/0" else volume?.path.orEmpty(),
+                        system = volume?.id == StorageMapHolder.SYSTEM_ID,
                         onCancel = { holder.cancel() },
                         onRetry = { volume?.let { holder.start(it, useRoot) } },
                     )
                 } else {
-                    StatusLine(result, scanning, progress?.files, progress?.current)
+                    StatusLine(
+                        result, scanning, progress?.files, progress?.current, rooted,
+                        onSystem = { holder.volumeId = StorageMapHolder.SYSTEM_ID },
+                    )
                     Breadcrumbs(focus, result, onGo = { n -> selected = null; holder.focus[key!!] = n })
                     Legend(focus, colors, highlight, onToggle = { highlight = if (highlight == it) null else it })
                     val panel: @Composable () -> Unit = {
@@ -246,6 +257,7 @@ fun StorageMapScreen() {
                                 onShow = { nav.browse(FsLocation(result.fsId, result.realPath(sel.containingFolder))) },
                                 onOpenFile = { withItem(result, sel) { openItem(context, c, it, nav = nav) } },
                                 onMore = { withItem(result, sel) { actions.sheet = it } },
+                                canEdit = result.volume.id != StorageMapHolder.SYSTEM_ID,
                             )
                         }
                     }
@@ -288,12 +300,13 @@ private fun SourceRow(
         if (volumes.size > 1) for (v in volumes) FilterChip(
             selected = v.id == volume.id, onClick = { onVolume(v) }, label = { Text(v.label) },
         )
-        if (rooted) FilterChip(selected = useRoot, onClick = { onRoot(!useRoot) }, label = { Text("Scan as root") })
+        // System & apps is always scanned as root.
+        if (rooted && volume.id != StorageMapHolder.SYSTEM_ID) FilterChip(selected = useRoot, onClick = { onRoot(!useRoot) }, label = { Text("Scan as root") })
     }
 }
 
 @Composable
-private fun StatusLine(result: ScanResult, scanning: Boolean, files: Long?, current: String?) {
+private fun StatusLine(result: ScanResult, scanning: Boolean, files: Long?, current: String?, rooted: Boolean, onSystem: () -> Unit) {
     val now by produceState(System.currentTimeMillis()) {
         while (true) { delay(20_000); value = System.currentTimeMillis() }
     }
@@ -310,6 +323,28 @@ private fun StatusLine(result: ScanResult, scanning: Boolean, files: Long?, curr
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
         )
+        // Internal storage is one part of the phone's storage; say where the rest of "used" went.
+        val rest = result.volume.usedBytes - result.root.size
+        if (!scanning && rest > UNCOUNTED_MIN) {
+            val system = result.volume.id == StorageMapHolder.SYSTEM_ID
+            val text = when {
+                system -> {
+                    // The phone's size counts Android's own partitions; the data partition is the rest.
+                    val os = (result.volume.totalBytes - dataPartitionBytes(result.volume.path)).coerceIn(0, rest)
+                    "Android counts ${Format.size(result.volume.usedBytes)} used: ${Format.size(os)} is Android itself, " +
+                        "and ${Format.size(rest - os)} is file system overhead."
+                }
+                !result.volume.primary -> null
+                rooted -> "Apps, app data and Android's own files use another ${Format.size(rest)}. See them in System & apps."
+                else -> "Apps, app data and Android's own files use another ${Format.size(rest)}. Seeing them needs root."
+            }
+            if (text != null) Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (rooted && !system) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                modifier = if (rooted && !system) Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onSystem).padding(vertical = 2.dp) else Modifier,
+            )
+        }
     }
 }
 
@@ -322,6 +357,7 @@ private fun ScanState(
     current: String?,
     fraction: Float?,
     base: String,
+    system: Boolean,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
 ) {
@@ -339,6 +375,10 @@ private fun ScanState(
                         Text(
                             "${count(files)} files" + (current?.let { " · " + shortPath(it, base) } ?: ""),
                             style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        if (system) Text(
+                            "Apps, app data, Android's files and yours, as root sees them. This can take a few minutes.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(16.dp))
                         if (fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -377,7 +417,7 @@ private fun Breadcrumbs(focus: SNode, result: ScanResult, onGo: (SNode) -> Unit)
             if (i > 0) Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             val last = n === focus
             Text(
-                if (n.parent == null) result.volume.label else n.name,
+                if (n.parent == null) result.volume.label else n.title,
                 style = MaterialTheme.typography.labelLarge,
                 color = if (last) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
                 maxLines = 1,
@@ -492,18 +532,18 @@ private fun ListArea(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Row {
-                        Text(n.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                        Text(n.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                         Spacer(Modifier.width(8.dp))
                         Text(Format.size(n.size), style = MaterialTheme.typography.labelLarge)
                     }
                     Text(
-                        (if (n.isFile) "" else "${count(n.files.toLong())} files · ") + "%.1f%% of this folder".format(frac * 100),
+                        (if (n.isFile) "" else "${count(n.files.toLong())} ${if (n.files == 1) "file" else "files"} · ") + "%.1f%% of this folder".format(frac * 100),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(4.dp))
                     Box(Modifier.fillMaxWidth(frac.coerceIn(0.01f, 1f))) { TypeBar(n, colors, 6.dp) }
                 }
-                if (n.isFolder) TipIconButton(Icons.Rounded.ChevronRight, "Open ${n.name}", onClick = { onDrill(n) })
+                if (n.isFolder) TipIconButton(Icons.Rounded.ChevronRight, "Open ${n.title}", onClick = { onDrill(n) })
                 else Spacer(Modifier.width(16.dp))
             }
         }
@@ -531,7 +571,7 @@ private fun HintPanel(focus: SNode, wide: Boolean) {
             Text("Tap a tile for details", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(6.dp))
             Text(
-                "${if (focus.parent == null) "Everything scanned" else focus.name}: ${Format.size(focus.size)} in ${count(focus.files.toLong())} files",
+                "${if (focus.parent == null) "Everything scanned" else focus.title}: ${Format.size(focus.size)} in ${count(focus.files.toLong())} files",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -550,6 +590,7 @@ private fun SelectionPanel(
     onShow: () -> Unit,
     onOpenFile: () -> Unit,
     onMore: () -> Unit,
+    canEdit: Boolean,
 ) {
     val ofFolder = if (focus.size > 0) node.size * 100.0 / focus.size else 0.0
     val ofScan = if (result.root.size > 0) node.size * 100.0 / result.root.size else 0.0
@@ -563,7 +604,7 @@ private fun SelectionPanel(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(14.dp).clip(CircleShape).background(colors[node.dominant.colorIndex].fill))
                 Spacer(Modifier.width(10.dp))
-                Text(node.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                Text(node.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                 TipIconButton(Icons.Rounded.Close, "Close", onClick = onClose)
             }
             Column(Modifier.padding(end = 8.dp)) {
@@ -601,7 +642,8 @@ private fun SelectionPanel(
                         }
                         node.isFile -> {
                             FilledTonalButton(onClick = onOpenFile, modifier = Modifier.weight(1f)) { Text("Open") }
-                            OutlinedButton(onClick = onMore, modifier = Modifier.weight(1f)) { Text("More") }
+                            // Not in System & apps: deleting there can break apps or Android.
+                            if (canEdit) OutlinedButton(onClick = onMore, modifier = Modifier.weight(1f)) { Text("More") }
                         }
                         else -> OutlinedButton(onClick = onShow, modifier = Modifier.weight(1f)) { Text("Show folder in Files") }
                     }

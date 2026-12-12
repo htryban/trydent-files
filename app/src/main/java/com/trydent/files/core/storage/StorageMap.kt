@@ -62,6 +62,10 @@ class SNode(
     @Volatile var children: List<SNode> = emptyList()
     /** A stand-in the map makes for several tiny items; not part of the tree. */
     var virtual = false
+    /** A friendlier name to show ("Installed apps" for /data/app); [name] stays the real one. */
+    @Volatile var label: String? = null
+
+    val title: String get() = label ?: name
 
     val isFolder get() = kind == Kind.Folder
     val isFile get() = kind == Kind.File
@@ -131,6 +135,8 @@ class ScanResult(
     val volume: Volume,
     val asRoot: Boolean,
     val at: Long,
+    /** Folders the scan left out (mount points that show other storage, or the same storage twice). */
+    val skip: Set<String> = emptySet(),
 ) {
     fun realPath(node: SNode): String {
         val rel = node.relPath()
@@ -190,7 +196,7 @@ class StorageScanner(private val root: RootManager) {
         @Volatile var current = ""
     }
 
-    private class Run(val lister: Lister, val counters: Counters, val onProgress: () -> Unit) {
+    private class Run(val lister: Lister, val counters: Counters, val skip: Set<String> = emptySet(), val onProgress: () -> Unit) {
         val permits = Semaphore(PARALLEL)
     }
 
@@ -199,10 +205,11 @@ class StorageScanner(private val root: RootManager) {
         path: String,
         asRoot: Boolean,
         expectedBytes: Long,
+        skip: Set<String> = emptySet(),
         onProgress: (ScanProgress) -> Unit,
     ): SNode = withContext(Dispatchers.IO) {
         val counters = Counters()
-        val run = Run(if (asRoot) rootLister() else localLister(), counters) {
+        val run = Run(if (asRoot) rootLister() else localLister(), counters, skip) {
             onProgress(ScanProgress(counters.files.get(), counters.bytes.get(), counters.current, expectedBytes))
         }
         val top = SNode(path, null, SNode.Kind.Folder)
@@ -211,8 +218,8 @@ class StorageScanner(private val root: RootManager) {
     }
 
     /** Re-reads one folder after a change: sub-folders that are still there keep their scan. */
-    suspend fun rescanFolder(node: SNode, path: String, asRoot: Boolean) = withContext(Dispatchers.IO) {
-        val run = Run(if (asRoot) rootLister() else localLister(), Counters()) {}
+    suspend fun rescanFolder(node: SNode, path: String, asRoot: Boolean, skip: Set<String> = emptySet()) = withContext(Dispatchers.IO) {
+        val run = Run(if (asRoot) rootLister() else localLister(), Counters(), skip) {}
         val reuse = node.children.filter { it.isFolder }.associateBy { it.name }
         walk(run, node, path, PARALLEL_DEPTH, reuse)
         var up = node.parent
@@ -240,6 +247,7 @@ class StorageScanner(private val root: RootManager) {
 
         for (e in ents) {
             if (e.dir) {
+                if (run.skip.isNotEmpty() && (base + e.name) in run.skip) continue
                 val old = reuse?.get(e.name)
                 if (old != null) { subs.add(old); continue }
                 val n = SNode(e.name, node, SNode.Kind.Folder)

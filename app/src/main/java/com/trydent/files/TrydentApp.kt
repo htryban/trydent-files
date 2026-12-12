@@ -129,7 +129,9 @@ class AppContainer(val context: Context) {
     /** The built-in photo viewer: which pictures it shows, if it's open. */
     val viewer = PhotoViewerController()
     /** Storage map scans; they outlive the screen. */
-    val storageMap = StorageMapHolder(storage, root, ops.changes, scope)
+    val storageMap = StorageMapHolder(storage, root, ops.changes, scope) { pkg ->
+        runCatching { context.packageManager.run { getApplicationLabel(getApplicationInfo(pkg, 0)).toString() } }.getOrNull()
+    }
     /** File-type breakdown of internal storage for the Home card; idle until a chart style asks for it. */
     val storageOverview = StorageOverview(context, storage, ops.changes, scope)
     /** The built-in audio player: its queue and state (the ExoPlayer itself lives in PlaybackService). */

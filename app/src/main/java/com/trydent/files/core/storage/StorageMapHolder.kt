@@ -30,6 +30,8 @@ class StorageMapHolder(
     private val root: RootManager,
     changes: Flow<FsLocation>,
     private val scope: CoroutineScope,
+    /** An app's name from its package, or null. */
+    private val appLabel: (String) -> String? = { null },
 ) {
     private val scanner = StorageScanner(root)
 
@@ -64,7 +66,13 @@ class StorageMapHolder(
 
     suspend fun refreshVolumes() { _volumes.value = storage.volumes() }
 
-    fun key(volume: Volume, asRoot: Boolean) = "${volume.id}|${if (asRoot) "root" else "app"}"
+    fun key(volume: Volume, asRoot: Boolean) = "${volume.id}|${if (asRoot || volume.id == SYSTEM_ID) "root" else "app"}"
+
+    /** Everything on the phone's own storage as root sees it: apps, app data, Android's files and yours. */
+    fun systemVolume(): Volume? {
+        val p = _volumes.value.firstOrNull { it.primary } ?: return null
+        return p.copy(id = SYSTEM_ID, label = "System & apps", path = SYSTEM_PATH, primary = false, removable = false)
+    }
 
     fun selectedVolume(): Volume? = _volumes.value.firstOrNull { it.id == volumeId } ?: _volumes.value.firstOrNull { it.primary } ?: _volumes.value.firstOrNull()
 
@@ -78,17 +86,26 @@ class StorageMapHolder(
             try {
                 var scanPath = volume.path
                 var fsId = LocalFileSystem.ID
-                if (asRoot) {
+                var skip = emptySet<String>()
+                val system = volume.id == SYSTEM_ID
+                if (system) {
+                    fsId = RootFileSystem.ID
+                    skip = systemSkips()
+                } else if (asRoot) {
                     fsId = RootFileSystem.ID
                     // The real folder, not the FUSE view of it: Android/data and obb are plain folders there.
                     if (volume.primary && root.fs().exists("/data/media/0")) scanPath = "/data/media/0"
                 }
                 var last = 0L
-                val top = scanner.scan(scanPath, asRoot, volume.usedBytes) { p ->
+                val top = scanner.scan(scanPath, asRoot || system, volume.usedBytes, skip) { p ->
                     val now = System.nanoTime()
                     if (now - last > 80_000_000L) { last = now; _progress.value = p }
                 }
-                results[key] = ScanResult(top, fsId, scanPath, volume.path, volume, asRoot, System.currentTimeMillis())
+                if (system) {
+                    val users = runCatching { SystemLabels.parseUsers(root.exec("pm list users")) }.getOrDefault(emptyMap())
+                    SystemLabels.apply(top, appLabel, users)
+                }
+                results[key] = ScanResult(top, fsId, scanPath, volume.path, volume, asRoot || system, System.currentTimeMillis(), skip)
                 focus[key] = top
                 rev++
             } catch (e: CancellationException) {
@@ -111,7 +128,7 @@ class StorageMapHolder(
             var node = r.root
             for (seg in rel) node = node.children.firstOrNull { it.isFolder && it.name == seg } ?: break
             try {
-                refreshLock.withLock { scanner.rescanFolder(node, r.realPath(node), r.asRoot) }
+                refreshLock.withLock { scanner.rescanFolder(node, r.realPath(node), r.asRoot, r.skip) }
                 rev++
             } catch (e: CancellationException) {
                 throw e
@@ -120,6 +137,14 @@ class StorageMapHolder(
         }
     }
 
+    /**
+     * Mount points inside /data as the root process sees them (init's view, which it shares): each
+     * shows other storage (the chroot's /proc and /sdcard) or the same storage again (/data/user/0,
+     * streamed-in apps). Not the app's own view: it lays empty tmpfs over /data/data and /data/user.
+     */
+    private suspend fun systemSkips(): Set<String> =
+        SystemLabels.mountsUnder(SYSTEM_PATH, root.exec("cat /proc/1/mounts"))
+
     private fun relOf(r: ScanResult, loc: FsLocation): List<String>? {
         for (prefix in listOf(r.displayPath, r.scanPath)) {
             val p = prefix.trimEnd('/')
@@ -127,5 +152,10 @@ class StorageMapHolder(
             if (loc.path.startsWith("$p/")) return loc.path.substring(p.length + 1).split('/').filter { it.isNotEmpty() }
         }
         return null
+    }
+
+    companion object {
+        const val SYSTEM_ID = "system"
+        const val SYSTEM_PATH = "/data"
     }
 }
