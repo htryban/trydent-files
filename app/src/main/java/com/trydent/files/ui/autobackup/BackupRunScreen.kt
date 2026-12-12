@@ -61,7 +61,7 @@ import com.trydent.files.ui.components.TipIconButton
 import kotlinx.coroutines.delay
 
 /** Seconds averaged for "now" (a single second jumps around with file boundaries). */
-private const val SPEED_NOW = 4
+internal const val SPEED_NOW = 4
 
 /** The graph's narrowest time span, in seconds: fewer samples don't stretch across the whole width. */
 private const val GRAPH_MIN = 30
@@ -263,7 +263,7 @@ private fun Copying(a: PlanActivity.Copying, now: Long, tall: Boolean, download:
 }
 
 @Composable
-private fun Stat(label: String, value: String) {
+internal fun Stat(label: String, value: String) {
     Column {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, style = MaterialTheme.typography.titleMedium)
@@ -272,7 +272,7 @@ private fun Stat(label: String, value: String) {
 
 /** Throughput over the last [BackupRules.SPEED_SECONDS] seconds, newest at the right; the top is the fastest second shown. */
 @Composable
-private fun SpeedGraph(perSecond: List<Long>, heightDp: Int) {
+internal fun SpeedGraph(perSecond: List<Long>, heightDp: Int) {
     val line = MaterialTheme.colorScheme.primary
     val fill = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
     val grid = MaterialTheme.colorScheme.outlineVariant

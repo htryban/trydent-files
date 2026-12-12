@@ -451,11 +451,16 @@ fun AppRoot() {
                     Modifier.align(Alignment.BottomCenter).aboveKeyboard().padding(horizontal = 12.dp).widthIn(max = 640.dp),
                 ) {
                     AnimatedVisibility(
-                        visible = progress != null,
+                        // Not over the transfer's own screen, which shows all of it.
+                        visible = progress != null && active.top != Route.TransferRunning,
                         enter = slideInVertically { it } + fadeIn(),
                         exit = slideOutVertically { it } + fadeOut(),
                     ) {
-                        progress?.let { ProgressCard(it, onCancel = container.ops::cancel) }
+                        progress?.let {
+                            ProgressCard(it, onCancel = container.ops::cancel, onOpen = {
+                                if (active.top != Route.TransferRunning) active.push(Route.TransferRunning)
+                            })
+                        }
                     }
                     AnimatedVisibility(
                         visible = progress == null && interrupted != null,
@@ -1063,6 +1068,7 @@ private fun Pane(nav: NavState, tab: Tab, pane: Int, backEnabled: Boolean, corne
                 entry<Route.BackupEditor> { ScreenFrame { BackupEditorScreen(it.planId, it.template) } }
                 entry<Route.BackupHistory> { ScreenFrame { BackupHistoryScreen(it.planId) } }
                 entry<Route.BackupRunning> { ScreenFrame { com.trydent.files.ui.autobackup.BackupRunScreen(it.planId) } }
+                entry<Route.TransferRunning> { ScreenFrame { com.trydent.files.ui.home.TransferRunScreen() } }
                 entry<Route.AppLogs> { ScreenFrame { AppLogsScreen() } }
                 entry<Route.AppLogFiles> { ScreenFrame { AppLogFilesScreen(it.pkg) } }
             },
@@ -1167,8 +1173,10 @@ private const val HoldMaxMs = 1500
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ProgressCard(p: OpProgress, onCancel: () -> Unit) {
+private fun ProgressCard(p: OpProgress, onCancel: () -> Unit, onOpen: () -> Unit) {
     Surface(
+        // Opens the transfer's own screen: speed, time left, the file being copied.
+        onClick = onOpen,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         shape = MaterialTheme.shapes.large,
         shadowElevation = 6.dp,

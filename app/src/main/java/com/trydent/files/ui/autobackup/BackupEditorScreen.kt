@@ -303,10 +303,17 @@ private fun BackupEditorContent(planId: String?, template: BackupTemplate?, exis
             val dest = draft.destination
             val first = if (src.wholeDevice) FsLocation(LocalFileSystem.ID, primary) else src.folders.firstOrNull()
             if (dest != null && first != null) {
-                val rel = c.backups.destinationPathFor(first)
+                val rel = if (src.wholeDevice) c.backups.destinationPathFor(first) else c.backups.destinationPathsFor(src).first()
                 val name = if (src.wholeDevice) "Whole phone" else first.name
+                val base = destinationText(c, draft)
+                val text = when {
+                    src.wholeDevice -> "$name goes to " + (dest.path.trim('/').takeIf { it.isNotEmpty() }?.let { "$it/" }.orEmpty() + rel).trimStart('/')
+                    rel.isEmpty() -> "What's in $name goes straight into $base"
+                    src.folders.size == 1 -> "$name goes to $base › $rel"
+                    else -> "Each folder goes to a folder of its own in $base, like $rel"
+                }
                 Text(
-                    "$name goes to " + (dest.path.trim('/').takeIf { it.isNotEmpty() }?.let { "$it/" }.orEmpty() + rel).trimStart('/'),
+                    text,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 8.dp, top = 8.dp),
                 )

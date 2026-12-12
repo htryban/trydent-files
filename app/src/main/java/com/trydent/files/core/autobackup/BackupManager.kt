@@ -514,6 +514,9 @@ class BackupManager(
     override fun destinationPathFor(source: FsLocation): String =
         BackupPaths(storage.primaryPath, volumes).relativeFor(source)
 
+    override fun destinationPathsFor(sources: BackupSources): List<String> =
+        BackupPaths(storage.primaryPath, volumes).uploadLayout(sources)
+
     /**
      * What the notification says after "To" (for a download, after "From": the connections and
      * accounts the folders are on): the connection's name, or the folder for this device.

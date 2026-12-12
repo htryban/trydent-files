@@ -18,7 +18,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.navigation3.scene.Scene
-import androidx.navigationevent.NavigationEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -59,8 +58,9 @@ object NavTransitions {
     )
 
     val predictivePop: AnimatedContentTransitionScope<Scene<Route>>.(Int) -> ContentTransform = { edge ->
-        // Swiping in from the right edge pushes the page off to the left instead.
-        val dir = if (edge == NavigationEvent.EDGE_RIGHT) -1 else 1
+        // Back always moves the same way, from either edge: the page goes off to the right and the
+        // one before it comes in from the left, as going back with a button does.
+        val dir = 1
         val linear = tween<Float>(POP_MS, easing = LinearEasing)
         ContentTransform(
             targetContentEnter = slideInHorizontally(tween(POP_MS, easing = LinearEasing)) { -dir * it / PARALLAX } +

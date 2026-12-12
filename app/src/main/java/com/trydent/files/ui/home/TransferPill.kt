@@ -240,13 +240,11 @@ private fun TransferSheet(onDismiss: () -> Unit) {
                     if (f != null) LinearWavyProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth())
                     else LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                        if (r.planId != null) {
-                            TextButton(onClick = {
-                                onDismiss()
-                                if (nav.tab != Tab.Browse) nav.selectTab(Tab.Browse)
-                                nav.push(Route.BackupRunning(r.planId))
-                            }) { Text("Details") }
-                        }
+                        TextButton(onClick = {
+                            onDismiss()
+                            if (nav.tab != Tab.Browse) nav.selectTab(Tab.Browse)
+                            nav.push(if (r.planId != null) Route.BackupRunning(r.planId) else Route.TransferRunning)
+                        }) { Text("Details") }
                         TextButton(onClick = { if (r.planId != null) c.backups.cancel(r.planId) else c.ops.cancel() }) { Text("Cancel") }
                     }
                 }

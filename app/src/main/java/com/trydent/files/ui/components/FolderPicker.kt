@@ -1,5 +1,13 @@
 package com.trydent.files.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.unit.IntOffset
+import com.trydent.files.ui.NavTransitions
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -138,22 +146,6 @@ fun FolderPickerDialog(
         else if (at == null || at?.fsId == RootFileSystem.ID) at = primary
     }
 
-    val listing by produceState<Listing>(Listing.Loading, at, showHidden) {
-        val loc = at ?: return@produceState
-        value = Listing.Loading
-        value = try {
-            Listing.Ready(
-                c.fileSystems[loc].list(loc.path)
-                    .filter { it.isDirectory && (showHidden || !it.isHidden) }
-                    .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }),
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Listing.Failed(e.message ?: "Couldn't open this folder")
-        }
-    }
-
     fun toggle(loc: FsLocation) {
         if (single) {
             val was = loc in picked
@@ -226,9 +218,29 @@ fun FolderPickerDialog(
                     ToggleChip("Hidden folders", showHidden) { showHidden = !showHidden }
                     if (rootGranted) ToggleChip("Root storage", showRoot) { setShowRoot(!showRoot) }
                 }
-                Box(Modifier.weight(1f)) {
+                // Into a folder, its listing slides in from the right; up, the folder above comes in from the left.
+                AnimatedContent(
+                    targetState = at,
+                    modifier = Modifier.weight(1f),
+                    transitionSpec = {
+                        // The same motion as the app's screens: the deeper page moves the whole width, on top.
+                        val spec = tween<IntOffset>(300, easing = NavTransitions.Emphasized)
+                        val p = NavTransitions.PARALLAX
+                        if (isInside(targetState, initialState)) {
+                            slideInHorizontally(spec) { it } togetherWith slideOutHorizontally(spec) { -it / p }
+                        } else {
+                            (slideInHorizontally(spec) { -it / p } togetherWith slideOutHorizontally(spec) { it })
+                                .apply { targetContentZIndex = -1f }
+                        }
+                    },
+                    contentKey = { it?.let { l -> l.fsId + ":" + l.path } ?: "" },
+                    label = "folder",
+                ) { shown ->
+                    val listing = rememberListing(shown, showHidden)
+                    // Opaque, so the page underneath doesn't show through while they slide.
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                     PickerContent(
-                        at = at,
+                        at = shown,
                         listing = listing,
                         volumes = volumes,
                         rootShown = rootShown,
@@ -238,10 +250,40 @@ fun FolderPickerDialog(
                         onToggle = ::toggle,
                         single = single,
                     )
+                    }
                 }
             }
         }
     }
+}
+
+/** Whether [inner] is a folder inside [outer] (null, the list of places, holds everything). */
+private fun isInside(inner: FsLocation?, outer: FsLocation?): Boolean {
+    if (inner == null) return false
+    if (outer == null) return true
+    return inner.fsId == outer.fsId && inner.path.trimEnd('/').startsWith(outer.path.trimEnd('/') + "/")
+}
+
+/** The folders in [at] (nothing to list for the places). */
+@Composable
+private fun rememberListing(at: FsLocation?, showHidden: Boolean): Listing {
+    val c = LocalAppContainer.current
+    val listing by produceState<Listing>(Listing.Loading, at, showHidden) {
+        val loc = at ?: return@produceState
+        value = Listing.Loading
+        value = try {
+            Listing.Ready(
+                c.fileSystems[loc].list(loc.path)
+                    .filter { it.isDirectory && (showHidden || !it.isHidden) }
+                    .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Listing.Failed(e.message ?: "Couldn't open this folder")
+        }
+    }
+    return listing
 }
 
 @Composable

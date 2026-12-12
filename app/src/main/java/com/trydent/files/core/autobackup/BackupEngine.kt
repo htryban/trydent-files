@@ -150,6 +150,7 @@ class BackupEngine(
         try {
             prepare()
             saveSetup()
+            moveOldLayout()
             scan()
             DiagLog.i(TAG, "${plan.name}: scanned $filesSeen files, ${todos.size} to copy (${fmtBytes(bytesTotal)}), ${removals.size} to remove")
             copyAll()
@@ -193,6 +194,13 @@ class BackupEngine(
         destRoot = BackupPaths.clean(dest.path)
         if (dest.fsId == LocalFileSystem.ID || dest.fsId == RootFileSystem.ID) destCanon = paths.canon(dest)
         excluded = plan.sources.excluded.map { paths.canon(it) }
+        // A folder mirrored straight into the top of a connection or share would clean out the rest of it.
+        if (plan.mirrors && "" in paths.uploadLayout(plan.sources)) {
+            val segs = dest.path.trim('/').split('/').filter { it.isNotEmpty() }.size
+            if (segs == 0 || (dest.fsId.startsWith("smb:") && segs == 1)) {
+                throw RunFailed("Deleting what's gone from the phone would clean out the top of $label. Pick a folder inside it.")
+            }
+        }
         records.load()
         try {
             ensureDir(destRoot)
@@ -258,13 +266,57 @@ class BackupEngine(
         setupSaved = true
     }
 
+    /**
+     * Backups made before a chosen folder's contents went straight into the destination kept the
+     * phone's whole path (Internal storage/Videos/…/Normal). Moves what's there into the new place
+     * on the server, so nothing is copied again, and takes away the folders that leaves empty.
+     * Whatever can't be moved is copied anew by the scan.
+     */
+    private suspend fun moveOldLayout() {
+        if (download || plan.sources.wholeDevice) return
+        val rels = paths.uploadLayout(plan.sources)
+        plan.sources.folders.forEachIndexed { i, loc ->
+            val oldRel = paths.relativeFor(loc)
+            val newRel = rels[i]
+            if (oldRel == newRel) return@forEachIndexed
+            val from = child(destRoot, oldRel)
+            val to = if (newRel.isEmpty()) destRoot else child(destRoot, newRel)
+            try {
+                if (!destFs.exists(from)) return@forEachIndexed
+                onActivity(PlanActivity.Preparing("Moving the earlier backup into place", runStarted))
+                ensureDir(to)
+                val there = destFs.list(to).mapTo(HashSet()) { it.name }
+                var moved = 0
+                var left = 0
+                for (item in destFs.list(from)) {
+                    if (item.name == "." || item.name == "..") continue
+                    currentCoroutineContext().ensureActive()
+                    if (item.name in there || !destFs.move(item.path, child(to, item.name))) { left++; continue }
+                    moved++
+                }
+                if (moved > 0) records.moveUnder(oldRel, newRel)
+                var rel = oldRel
+                while (left == 0 && rel.isNotEmpty() && rel != newRel) {
+                    val p = child(destRoot, rel)
+                    if (destFs.list(p).any { it.name != "." && it.name != ".." }) break
+                    destFs.delete(p)
+                    rel = rel.substringBeforeLast('/', "")
+                }
+                DiagLog.i(TAG, "${plan.name}: moved $moved items from $oldRel to ${newRel.ifEmpty { "the top" }}, $left left")
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                DiagLog.w(TAG, "${plan.name}: couldn't move $oldRel into place; it's copied anew", e)
+            }
+        }
+    }
+
     private fun sources(): List<Src> {
         if (download) return downloadSources()
         val s = plan.sources
         val out = ArrayList<Src>()
-        fun add(loc: FsLocation, skip: List<String> = emptyList()) {
+        fun add(loc: FsLocation, skip: List<String> = emptyList(), rel: String = paths.relativeFor(loc)) {
             val fs = fileSystems.find(loc.fsId) ?: run { addError(loc.path, "isn't available"); return }
-            out += Src(fs, loc, paths.canon(loc), paths.relativeFor(loc), skip)
+            out += Src(fs, loc, paths.canon(loc), rel, skip)
         }
         val primary = paths.canon(FsLocation(LocalFileSystem.ID, "/storage/emulated/0"))
         if (s.wholeDevice) {
@@ -275,7 +327,8 @@ class BackupEngine(
                 add(FsLocation(RootFileSystem.ID, "/data/media/0/Android/obb"))
             }
         }
-        s.folders.forEach { add(it) }
+        val rels = paths.uploadLayout(s)
+        s.folders.forEachIndexed { i, loc -> add(loc, rel = rels[i]) }
         // The staged phone setup goes to "Phone setup" in the destination, whatever its path here.
         if (setupSaved && setup != null) {
             val loc = FsLocation(LocalFileSystem.ID, setup.stage.path)
@@ -330,6 +383,8 @@ class BackupEngine(
             }
             val dest = listDest(job.destPath, job.destMissing)
             val keep = HashSet<String>()
+            // A folder backed up straight into the destination shares it with the marker.
+            if (job.destPath == destRoot) keep += MARKER
             for (item in items) {
                 val name = item.name
                 if (item.isSymlink) continue
@@ -618,8 +673,7 @@ class BackupEngine(
     }
 
     private suspend fun writeMarker() {
-        val name = ".trydent-backup.json"
-        val path = child(destRoot, name)
+        val path = child(destRoot, MARKER)
         val text = buildString {
             append("{\n")
             append("  \"app\": \"Trydent Files\",\n")
@@ -696,6 +750,7 @@ class BackupEngine(
 
     companion object {
         private const val TAG = "TFBackup"
+        private const val MARKER = ".trydent-backup.json"
         private const val DAY_MS = 24L * 60 * 60 * 1000
         /** Names of files still being written by other apps. */
         private val UNFINISHED = listOf(".part", ".partial", ".crdownload", ".download", ".tmp", ".tfpart")

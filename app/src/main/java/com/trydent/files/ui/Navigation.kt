@@ -75,6 +75,7 @@ sealed interface Route {
     @Serializable data class BackupHistory(val planId: String) : Route
     /** Backups running now, live; [planId] is shown even before it starts (just after Run now). */
     @Serializable data class BackupRunning(val planId: String? = null) : Route
+    @Serializable data object TransferRunning : Route
 }
 
 /** Asks the screen of [item]'s folder, in [pane], to scroll to the item and flash it. */
@@ -224,6 +225,9 @@ class Navigator(private val state: NavState, val pane: Int) {
     }
 
     fun push(route: Route) { stack.add(route) }
+
+    /** The screen showing in this pane. */
+    val top: Route? get() = stack.lastOrNull()
 
     /** Backups: its own tab when that is shown (back at its start), else pushed onto this stack. */
     fun openBackups() {

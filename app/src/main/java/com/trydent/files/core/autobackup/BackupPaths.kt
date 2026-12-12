@@ -41,6 +41,18 @@ class BackupPaths(private val primary: String, private val volumes: List<Volume>
         else "Device" + (if (rest.isEmpty()) "" else "/$rest")
     }
 
+    /**
+     * Where each of a backup's chosen folders goes inside the destination, in order. One folder: its
+     * contents go straight into the destination (Dashcam/Normal into /Backups/Dashcam, not
+     * /Backups/Dashcam/Internal storage/…/Normal). Several, or one along with the phone setup: a
+     * subfolder each, named after the folder. A whole-phone backup keeps the storage's own layout.
+     */
+    fun uploadLayout(sources: BackupSources): List<String> {
+        if (sources.wholeDevice) return sources.folders.map { relativeFor(it) }
+        val flat = sources.folders.size == 1 && sources.setup.isEmpty()
+        return DownloadPaths.layout(sources.folders, flat) { relativeFor(it).substringAfterLast('/') }
+    }
+
     companion object {
         const val INTERNAL = "Internal storage"
         private val ALIASES = listOf("/data/media/0", "/storage/emulated/0", "/sdcard", "/storage/self/primary")

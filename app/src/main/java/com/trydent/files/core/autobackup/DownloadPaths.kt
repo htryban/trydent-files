@@ -13,8 +13,8 @@ object DownloadPaths {
      * subfolder named after the source folder (the connection or account name for a top-level folder),
      * with " (2)" added to names that clash.
      */
-    fun layout(sources: List<FsLocation>, rootName: (FsLocation) -> String): List<String> {
-        if (sources.size <= 1) return sources.map { "" }
+    fun layout(sources: List<FsLocation>, flat: Boolean = sources.size <= 1, rootName: (FsLocation) -> String): List<String> {
+        if (flat) return sources.map { "" }
         val used = HashSet<String>()
         return sources.map { loc ->
             val base = BackupPaths.safeName(if (loc.path.trim('/').isEmpty()) rootName(loc) else loc.name)

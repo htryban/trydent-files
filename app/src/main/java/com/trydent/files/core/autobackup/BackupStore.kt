@@ -149,6 +149,17 @@ class ChangeRecords(private val file: File) {
         if (map.keys.removeAll { it.startsWith(p) }) dirty = true
     }
 
+    /** Records under folder [from] now under [to] ("" for the top): the folder was moved in the backup. */
+    fun moveUnder(from: String, to: String) {
+        val p = "$from/"
+        val moved = map.keys.filter { it.startsWith(p) }
+        for (k in moved) {
+            val rest = k.substring(p.length)
+            map[if (to.isEmpty()) rest else "$to/$rest"] = map.remove(k)!!
+        }
+        if (moved.isNotEmpty()) dirty = true
+    }
+
     val size: Int get() = map.size
 
     suspend fun save() = withContext(Dispatchers.IO) {

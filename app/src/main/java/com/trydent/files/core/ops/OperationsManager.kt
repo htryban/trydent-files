@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.coroutines.coroutineContext
@@ -53,6 +55,10 @@ data class OpProgress(
     val notifyTitle: String = "",
     /** Set while the connection is down and the job waits to carry on ("Waiting for RAFT…"). */
     val waiting: String? = null,
+    /** The file being copied now: its full path, its size, and [bytesDone] when it started. */
+    val currentPath: String = "",
+    val currentSize: Long = 0,
+    val currentStart: Long = 0,
 ) {
     /** null while sizing up the job. */
     val fraction: Float?
@@ -61,6 +67,11 @@ data class OpProgress(
             filesTotal > 0 -> (filesDone.toFloat() / filesTotal).coerceIn(0f, 1f)
             else -> null
         }
+}
+
+/** How fast the running job moves data: bytes in each of the last seconds (oldest first), and when it started. */
+data class OpSpeed(val startedAt: Long, val perSecond: List<Long>) {
+    companion object { const val SECONDS = 120 }
 }
 
 /** How a job ended, for the result notification: [text] is the whole sentence. */
@@ -104,6 +115,34 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
 
     private val _progress = MutableStateFlow<OpProgress?>(null)
     val progress: StateFlow<OpProgress?> = _progress.asStateFlow()
+
+    private val _speed = MutableStateFlow<OpSpeed?>(null)
+    /**
+     * Sampled here, once a second while a job runs, so the transfer screen has the whole history
+     * however late it opens.
+     */
+    val speed: StateFlow<OpSpeed?> = _speed.asStateFlow()
+
+    init {
+        scope.launch {
+            _progress.map { it != null }.distinctUntilChanged().collectLatest { active ->
+                if (!active) { _speed.value = null; return@collectLatest }
+                val started = System.currentTimeMillis()
+                val samples = ArrayDeque<Long>()
+                var last = _progress.value?.bytesDone ?: 0L
+                _speed.value = OpSpeed(started, emptyList())
+                while (true) {
+                    delay(1000)
+                    val now = _progress.value?.bytesDone ?: break
+                    // A retried file goes back to its start: that's no negative speed.
+                    samples.addLast((now - last).coerceAtLeast(0))
+                    last = now
+                    while (samples.size > OpSpeed.SECONDS) samples.removeFirst()
+                    _speed.value = OpSpeed(started, samples.toList())
+                }
+            }
+        }
+    }
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
@@ -638,7 +677,7 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
             }
             return
         }
-        p.value = p.value.copy(currentName = item.name)
+        p.value = p.value.copy(currentName = item.name, currentPath = item.path, currentSize = item.size, currentStart = p.value.bytesDone)
         if (rc != null && destFs.exists(target.path)) {
             val have = runCatching { destFs.stat(target.path).size }.getOrDefault(-1L)
             if (have == item.size && target.path != rc.partial) {
@@ -660,7 +699,7 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
         // A dropped connection waits and starts this file over: the file systems reconnect on the next call.
         awaitNet(p, srcFs, destFs, "copying ${item.name}") { retry ->
             if (retry) {
-                p.value = p.value.copy(bytesDone = startBytes)
+                p.value = p.value.copy(bytesDone = startBytes, currentStart = startBytes)
                 // Never write over a partial file: on Drive, Dropbox and OneDrive that can make a duplicate.
                 if (destFs.exists(target.path)) destFs.delete(target.path)
             }
