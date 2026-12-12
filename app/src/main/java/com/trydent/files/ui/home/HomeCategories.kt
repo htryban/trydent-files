@@ -216,7 +216,7 @@ fun rememberReorderState(order: SnapshotStateList<String>, onDropped: () -> Unit
 }
 
 /** Slides a child to where its parent places it, instead of jumping there. */
-private fun Modifier.animatePlacement(): Modifier = composed {
+internal fun Modifier.animatePlacement(): Modifier = composed {
     val scope = rememberCoroutineScope()
     var target by remember { mutableStateOf(IntOffset.Zero) }
     var anim by remember { mutableStateOf<Animatable<IntOffset, AnimationVector2D>?>(null) }

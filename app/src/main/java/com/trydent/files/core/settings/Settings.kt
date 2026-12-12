@@ -144,6 +144,10 @@ data class AppSettings(
     val categoryOrder: List<String>? = null,
     /** Categories the user made, on Home or not. */
     val customCategories: List<CustomCategory> = emptyList(),
+    /** Home's sections in the user's order (keys in HomeLayout); null: the usual order. */
+    val homeSections: List<String>? = null,
+    /** Per Home section, the user's order of its rows (keys in HomeLayout); a section left out keeps the usual order. */
+    val homeRows: Map<String, List<String>> = emptyMap(),
     /** Look for a new version on GitHub when the app starts (at most every 6 hours). */
     val autoUpdateCheck: Boolean = true,
     /** Offer pre-releases too. */
@@ -197,6 +201,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val defaultApps = stringPreferencesKey("default_apps")
         val categoryOrder = stringPreferencesKey("category_order")
         val customCategories = stringPreferencesKey("custom_categories")
+        val homeSections = stringPreferencesKey("home_sections")
+        val homeRows = stringPreferencesKey("home_rows")
         val logsCategoryOffered = booleanPreferencesKey("logs_category_offered")
         val autoUpdateCheck = booleanPreferencesKey("auto_update_check")
         val updatePrereleases = booleanPreferencesKey("update_prereleases")
@@ -205,6 +211,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     private val json = Json { ignoreUnknownKeys = true }
     private val customListSerializer = ListSerializer(CustomCategory.serializer())
     private val pairListSerializer = ListSerializer(PanePair.serializer())
+    private val homeRowsSerializer = MapSerializer(String.serializer(), ListSerializer(String.serializer()))
     private val defaultAppsSerializer = MapSerializer(String.serializer(), OpenChoice.serializer())
 
     private fun Preferences.defaultApps(): Map<String, OpenChoice> =
@@ -212,6 +219,9 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
 
     /** Absent: the default order. An empty string: no categories (the user removed them all). */
     private fun Preferences.categoryOrder(): List<String>? = this[K.categoryOrder]?.split('\n')?.filter { it.isNotBlank() }
+
+    private fun Preferences.homeRows(): Map<String, List<String>> =
+        this[K.homeRows]?.let { runCatching { json.decodeFromString(homeRowsSerializer, it) }.getOrNull() }.orEmpty()
 
     private fun Preferences.customCategories(): List<CustomCategory> =
         this[K.customCategories]?.let { runCatching { json.decodeFromString(customListSerializer, it) }.getOrNull() }.orEmpty()
@@ -269,6 +279,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         defaultApps = defaultApps(),
         categoryOrder = categoryOrder(),
         customCategories = customCategories(),
+        homeSections = this[K.homeSections]?.split('\n')?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() },
+        homeRows = homeRows(),
         autoUpdateCheck = this[K.autoUpdateCheck] ?: true,
         updatePrereleases = this[K.updatePrereleases] ?: false,
     )
@@ -351,6 +363,20 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
 
     /** The categories Home shows, in this order (keys as in [CategoryRef.key]). */
     fun setCategoryOrder(keys: List<String>) = set { it[K.categoryOrder] = keys.joinToString("\n") }
+
+    /** The order of Home's sections (keys as in HomeLayout). */
+    fun setHomeSections(keys: List<String>) = set { it[K.homeSections] = keys.joinToString("\n") }
+
+    /** The order of the rows in one of Home's sections. */
+    fun setHomeRows(section: String, keys: List<String>) = set { p ->
+        p[K.homeRows] = json.encodeToString(homeRowsSerializer, p.homeRows() + (section to keys))
+    }
+
+    /** Home's sections and their rows go back to the usual order (categories are reset on their own). */
+    fun resetHomeLayout() = set { p ->
+        p.remove(K.homeSections)
+        p.remove(K.homeRows)
+    }
 
     /** Updates the custom category with [cat]'s id, or adds [cat] at the end of Home's categories. */
     fun saveCustomCategory(cat: CustomCategory) = set { p ->

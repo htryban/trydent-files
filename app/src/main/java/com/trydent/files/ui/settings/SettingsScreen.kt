@@ -144,6 +144,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.Dashboard
 import com.trydent.files.core.storage.CategoryLayout
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.SearchOff
@@ -354,6 +355,19 @@ fun SettingsScreen() {
                     else -> "Changed (${s.categories.size} on Home). Tap for the standard ${CategoryLayout.defaults.size} in their usual order"
                 },
                 onClick = { if (changed) resetCategoriesDialog = true else c.ops.message("Categories are already the standard ones") },
+            )
+        }
+
+        entry("Home", "Reset Home layout", "sections rows order arrange rearrange move home layout restore default") {
+            val changed = s.homeSections != null || s.homeRows.isNotEmpty()
+            GroupRow(
+                "Reset Home layout", Icons.Rounded.Dashboard, Accent.Teal.tone(),
+                subtitle = if (changed) "Rearranged. Tap to put the sections and their rows back in the usual order"
+                else "The usual order. Long-press a row or a section's title on Home to move it",
+                onClick = {
+                    if (changed) { c.settings.resetHomeLayout(); c.ops.done("Reset") }
+                    else c.ops.message("Home is already in the usual order")
+                },
             )
         }
 

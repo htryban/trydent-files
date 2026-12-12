@@ -1,6 +1,14 @@
 package com.trydent.files.ui.home
 
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.foundation.layout.Box
@@ -275,6 +283,137 @@ fun HomeScreen() {
         Unit
     }
 
+    // Home's sections and their rows: every row has a key, so the user can rearrange them (hold one).
+    val sectionOrder = remember { mutableStateListOf<String>().apply { addAll(HomeLayout.sections(settings.homeSections)) } }
+    val savedSections = HomeLayout.sections(settings.homeSections)
+    val sections = rememberSectionDragState(listState, sectionOrder, onDropped = { c.settings.setHomeSections(sectionOrder.toList()) })
+    LaunchedEffect(savedSections) {
+        if (sections.dragged == null && sectionOrder.toList() != savedSections) {
+            sectionOrder.clear()
+            sectionOrder.addAll(savedSections)
+        }
+    }
+    val haptic = LocalHapticFeedback.current
+    val isEditing by rememberUpdatedState(editing)
+    val backupPlans by c.backups.plans.collectAsStateWithLifecycle()
+    val backupStatus by c.backups.status.collectAsStateWithLifecycle()
+    val granted = root is RootState.Granted
+
+    val storageRows = linkedMapOf<String, @Composable () -> Unit>()
+    state.volumes.forEach { v ->
+        storageRows["vol:${v.path}"] = {
+            GroupRow(
+                title = v.label,
+                subtitle = "${Format.size(v.freeBytes)} free of ${Format.size(v.totalBytes)}",
+                icon = when {
+                    v.primary -> Icons.Rounded.PhoneAndroid
+                    v.label.contains("USB", true) -> Icons.Rounded.Usb
+                    else -> Icons.Rounded.SdCard
+                },
+                tone = if (v.primary) Accent.Blue.tone() else Accent.Amber.tone(),
+                onClick = { nav.browse(v.location) },
+                trailing = { Chevron() },
+            )
+        }
+    }
+    storageRows["root"] = {
+        RootShortcut("Root directory", "/", Icons.Rounded.Security, Accent.Red.tone(), granted) {
+            if (granted) nav.browse(FsLocation(RootFileSystem.ID, "/"))
+            else c.rootAccess.grant()
+        }
+    }
+    if (granted) {
+        storageRows["appdata"] = {
+            RootShortcut("App data", "/data/data", Icons.Rounded.FolderSpecial, Accent.Purple.tone(), true) {
+                nav.browse(FsLocation(RootFileSystem.ID, "/data/data"))
+            }
+        }
+        storageRows["system"] = {
+            RootShortcut("System", "/system", Icons.Rounded.Memory, Accent.Slate.tone(), true) {
+                nav.browse(FsLocation(RootFileSystem.ID, "/system"))
+            }
+        }
+    }
+
+    val networkRows = linkedMapOf<String, @Composable () -> Unit>()
+    val toNetwork = { nav.selectTab(Tab.Network) }
+    driveAccounts.forEach { a ->
+        networkRows["drive:${a.email}"] = {
+            GroupRow("Google Drive", com.trydent.files.ui.components.BrandIcons.GoogleDrive, Accent.Blue.tone(), subtitle = a.email,
+                onClick = { nav.browse(c.drive.home(a.email)) }, trailing = { Chevron() })
+        }
+    }
+    listOf(
+        com.trydent.files.core.cloud.oauth.CloudKind.Dropbox to dropboxAccounts,
+        com.trydent.files.core.cloud.oauth.CloudKind.OneDrive to onedriveAccounts,
+    ).forEach { (k, list) ->
+        list.forEach { a ->
+            networkRows["${k.name.lowercase()}:${a.id}"] = {
+                GroupRow(k.label, k.icon(), k.accent().tone(), subtitle = a.display,
+                    onClick = { nav.browse(c.accounts(k).home(a.id)) }, trailing = { Chevron() })
+            }
+        }
+    }
+    if (driveAccounts.isEmpty()) networkRows["drive-signin"] = {
+        GroupRow("Google Drive", com.trydent.files.ui.components.BrandIcons.GoogleDrive, Accent.Blue.tone(), subtitle = "Sign in with your Google account",
+            onClick = { signInToDrive(null) }, trailing = { Pill("Sign in", Accent.Blue.tone()) })
+    }
+    netConnections.forEach { n ->
+        networkRows["net:${n.id}"] = {
+            GroupRow(
+                n.name, n.type.icon(), n.type.accent().tone(),
+                subtitle = "${n.typeLabel} · ${n.host}" + (n.share?.let { " · $it" } ?: ""),
+                onClick = { nav.browse(c.network.home(n)) }, trailing = { Chevron() },
+            )
+        }
+    }
+    if (netConnections.isEmpty()) {
+        networkRows["net-smb"] = {
+            GroupRow("Network share", Icons.Rounded.Lan, Accent.Teal.tone(), subtitle = "SMB · Find the NAS and PCs on your Wi-Fi",
+                onClick = toNetwork, trailing = { Chevron() })
+        }
+        networkRows["net-sftp"] = {
+            GroupRow("SFTP", Icons.Rounded.Terminal, Accent.Purple.tone(), subtitle = "Files over SSH",
+                onClick = toNetwork, trailing = { Chevron() })
+        }
+    } else networkRows["net-add"] = {
+        GroupRow("Add a connection", Icons.Rounded.Lan, Accent.Teal.tone(), subtitle = "SMB, SFTP, WebDAV or FTP, found on your Wi-Fi or typed in",
+            onClick = toNetwork)
+    }
+
+    val toolRows = linkedMapOf<String, @Composable () -> Unit>()
+    toolRows["backups"] = {
+        GroupRow(
+            "Backups", Icons.Rounded.Backup, Accent.Green.tone(),
+            subtitle = com.trydent.files.ui.autobackup.homeSubtitle(
+                backupPlans, backupStatus, System.currentTimeMillis(),
+                android.text.format.DateFormat.is24HourFormat(context),
+            ),
+            onClick = { nav.openBackups() }, trailing = { Chevron() },
+        )
+    }
+    toolRows["storage-map"] = {
+        GroupRow(
+            "Storage map", Icons.Rounded.Dashboard, Accent.Blue.tone(),
+            subtitle = "See what takes up space",
+            onClick = { nav.push(Route.StorageMap) }, trailing = { Chevron() },
+        )
+    }
+    toolRows["apk-cleanup"] = {
+        GroupRow(
+            "APK cleanup", Icons.Rounded.Android, FileKind.Apk.tone(),
+            subtitle = "Old app versions and installers you no longer need",
+            onClick = { nav.push(Route.ApkCleanup) }, trailing = { Chevron() },
+        )
+    }
+    if (rooted) toolRows["module-zips"] = {
+        GroupRow(
+            "Module zip cleanup", Icons.Rounded.Extension, Accent.Purple.tone(),
+            subtitle = "Old Magisk, KernelSU and APatch module zips",
+            onClick = { nav.push(Route.ModuleZips) }, trailing = { Chevron() },
+        )
+    }
+
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
@@ -286,8 +425,9 @@ fun HomeScreen() {
                     ) {
                         Text("Files")
                         Spacer(Modifier.weight(1f))
-                        // Out of the way while editing categories (Done is the only action then).
-                        if (!editing) TextButton(onClick = { nav.push(Route.CategoryList(Category.Recents)) }) {
+                        // Done is the only action while Home is being rearranged.
+                        if (editing) FilledTonalButton(onClick = finishEditing, modifier = Modifier.padding(end = 8.dp)) { Text("Done") }
+                        else TextButton(onClick = { nav.push(Route.CategoryList(Category.Recents)) }) {
                             Text("Recents")
                             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp))
                         }
@@ -306,16 +446,20 @@ fun HomeScreen() {
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             val columns = if (maxWidth > 600.dp) 3 else 2
             val density = LocalDensity.current
+            var listCoords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+            val topPad = with(density) { pad.calculateTopPadding().toPx() }
+            val listViewport = remember(topPad) {
+                {
+                    listCoords?.takeIf { it.isAttached }?.boundsInWindow()?.let { b -> b.copy(top = b.top + topPad) }
+                }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.widthIn(max = 960.dp).fillMaxSize().onGloballyPositioned { coords ->
-                    // A dragged category scrolls the list near the edges of what's visible (below the top bar).
+                    // A dragged category or row scrolls the list near the edges of what's visible (below the top bar).
+                    listCoords = coords
                     reorder.scrollable = listState
-                    reorder.viewport = {
-                        coords.takeIf { it.isAttached }?.boundsInWindow()?.let { b ->
-                            b.copy(top = b.top + with(density) { pad.calculateTopPadding().toPx() })
-                        }
-                    }
+                    reorder.viewport = listViewport
                 },
                 contentPadding = PaddingValues(
                     start = 16.dp, end = 16.dp,
@@ -351,148 +495,98 @@ fun HomeScreen() {
                     }
                 }
 
-                // All taken off Home: the section goes (Settings › Reset categories brings it back).
-                if (order.isNotEmpty() || editing) {
-                    item(key = "cat-h") {
-                        SectionHeader(
-                            if (editing) "Edit categories" else "Categories",
-                            action = if (editing) {
-                                { FilledTonalButton(onClick = finishEditing) { Text("Done") } }
-                            } else null,
-                        )
-                    }
-                    item(key = "cats") {
-                        CategoriesGrid(
-                            refs = order.mapNotNull { allCategories[it] },
-                            stats = state.stats,
-                            columns = columns,
-                            editing = editing,
-                            reorder = reorder,
-                            onOpen = { ref ->
-                                when (ref) {
-                                    is CategoryRef.Builtin -> nav.push(Route.CategoryList(ref.category))
-                                    // A custom category is its folder, as it is on disk; several are listed first.
-                                    is CategoryRef.Custom -> ref.custom.folders.singleOrNull()?.let(nav::browse)
-                                        ?: nav.push(Route.CustomCategoryList(ref.custom.id))
-                                    is CategoryRef.Panes -> nav.openPair(ref.pair, c)
+                if (editing) item(key = "edit-hint") {
+                    Text(
+                        "Hold a row or tile, then drag to move it within its section. Hold a section's title to move the whole section.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 16.dp),
+                    )
+                }
+
+                sectionOrder.forEach { section ->
+                    // All categories taken off Home: that section goes (Settings › Reset categories brings it back).
+                    if (section == HomeLayout.CATEGORIES && order.isEmpty() && !editing) return@forEach
+                    if (section !in HomeLayout.defaultSections) return@forEach
+                    item(key = SectionDragState.itemKey(section)) {
+                        val dragging = sections.dragged == section
+                        val lift by animateDpAsState(if (dragging) 8.dp else 0.dp, label = "lift")
+                        val sectionShape = MaterialTheme.shapes.large
+                        Column(
+                            (if (dragging) Modifier.zIndex(1f) else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null))
+                                .graphicsLayer {
+                                    translationY = if (dragging) sections.offset else 0f
+                                    shadowElevation = lift.toPx()
+                                    shape = sectionShape
                                 }
-                            },
-                            onStartEditing = { editing = true },
-                            onRemove = { ref ->
-                                order.remove(ref.key)
-                                // A pair has no other way back onto Home, so taking it off deletes it.
-                                if (ref is CategoryRef.Panes) c.settings.deletePanePair(ref.pair.id)
-                                saveOrder()
-                            },
-                            onEdit = { editorTarget = it; editorOpen = true },
-                            onRenamePair = { renamingPair = it },
-                            customCategories = settings.customCategories,
-                            onAdd = { choosing = true },
-                        )
-                    }
-                }
-
-                item(key = "storage-h") { SectionHeader("Storage") }
-                item(key = "storage") {
-                    GroupCard {
-                        state.volumes.forEach { v ->
-                            GroupRow(
-                                title = v.label,
-                                subtitle = "${Format.size(v.freeBytes)} free of ${Format.size(v.totalBytes)}",
-                                icon = when {
-                                    v.primary -> Icons.Rounded.PhoneAndroid
-                                    v.label.contains("USB", true) -> Icons.Rounded.Usb
-                                    else -> Icons.Rounded.SdCard
-                                },
-                                tone = if (v.primary) Accent.Blue.tone() else Accent.Amber.tone(),
-                                onClick = { nav.browse(v.location) },
-                                trailing = { Chevron() },
+                                .then(
+                                    if (dragging) Modifier.background(MaterialTheme.colorScheme.surfaceContainer, sectionShape).padding(horizontal = 8.dp, vertical = 4.dp)
+                                    else Modifier,
+                                ),
+                        ) {
+                            val title = when (section) {
+                                HomeLayout.CATEGORIES -> "Categories"
+                                HomeLayout.STORAGE -> "Storage"
+                                HomeLayout.NETWORK -> "Network & cloud"
+                                else -> "Tools"
+                            }
+                            SectionHeader(
+                                title,
+                                modifier = Modifier.sectionDragHandle(
+                                    section, sections,
+                                    editing = { isEditing },
+                                    onStartEditing = { editing = true },
+                                    onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+                                ),
+                                action = if (editing) {
+                                    { Icon(Icons.Rounded.DragIndicator, "Hold to move $title", Modifier.padding(end = 8.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                } else null,
                             )
-                        }
-                        val granted = root is RootState.Granted
-                        RootShortcut("Root directory", "/", Icons.Rounded.Security, Accent.Red.tone(), granted) {
-                            if (granted) nav.browse(FsLocation(RootFileSystem.ID, "/"))
-                            else c.rootAccess.grant()
-                        }
-                        if (granted) {
-                            RootShortcut("App data", "/data/data", Icons.Rounded.FolderSpecial, Accent.Purple.tone(), true) {
-                                nav.browse(FsLocation(RootFileSystem.ID, "/data/data"))
+                            when (section) {
+                                HomeLayout.CATEGORIES -> CategoriesGrid(
+                                    refs = order.mapNotNull { allCategories[it] },
+                                    stats = state.stats,
+                                    columns = columns,
+                                    editing = editing,
+                                    reorder = reorder,
+                                    onOpen = { ref ->
+                                        when (ref) {
+                                            is CategoryRef.Builtin -> nav.push(Route.CategoryList(ref.category))
+                                            // A custom category is its folder, as it is on disk; several are listed first.
+                                            is CategoryRef.Custom -> ref.custom.folders.singleOrNull()?.let(nav::browse)
+                                                ?: nav.push(Route.CustomCategoryList(ref.custom.id))
+                                            is CategoryRef.Panes -> nav.openPair(ref.pair, c)
+                                        }
+                                    },
+                                    onStartEditing = { editing = true },
+                                    onRemove = { ref ->
+                                        order.remove(ref.key)
+                                        // A pair has no other way back onto Home, so taking it off deletes it.
+                                        if (ref is CategoryRef.Panes) c.settings.deletePanePair(ref.pair.id)
+                                        saveOrder()
+                                    },
+                                    onEdit = { editorTarget = it; editorOpen = true },
+                                    onRenamePair = { renamingPair = it },
+                                    customCategories = settings.customCategories,
+                                    onAdd = { choosing = true },
+                                )
+                                else -> {
+                                    val rows = when (section) {
+                                        HomeLayout.STORAGE -> storageRows
+                                        HomeLayout.NETWORK -> networkRows
+                                        else -> toolRows
+                                    }
+                                    ReorderableGroup(
+                                        keys = HomeLayout.arrange(rows.keys.toList(), settings.homeRows[section].orEmpty()),
+                                        editing = editing,
+                                        onStartEditing = { editing = true },
+                                        onOrder = { c.settings.setHomeRows(section, HomeLayout.toSave(settings.homeRows[section], it)) },
+                                        viewport = listViewport,
+                                        scrollable = listState,
+                                    ) { k -> rows[k]?.invoke() }
+                                }
                             }
-                            RootShortcut("System", "/system", Icons.Rounded.Memory, Accent.Slate.tone(), true) {
-                                nav.browse(FsLocation(RootFileSystem.ID, "/system"))
-                            }
                         }
-                    }
-                }
-
-                item(key = "net-h") { SectionHeader("Network & cloud") }
-                item(key = "net") {
-                    GroupCard {
-                        val soon = { nav.selectTab(Tab.Network) }
-                        driveAccounts.forEach { a ->
-                            GroupRow("Google Drive", com.trydent.files.ui.components.BrandIcons.GoogleDrive, Accent.Blue.tone(), subtitle = a.email,
-                                onClick = { nav.browse(c.drive.home(a.email)) }, trailing = { Chevron() })
-                        }
-                        listOf(
-                            com.trydent.files.core.cloud.oauth.CloudKind.Dropbox to dropboxAccounts,
-                            com.trydent.files.core.cloud.oauth.CloudKind.OneDrive to onedriveAccounts,
-                        ).forEach { (k, list) ->
-                            list.forEach { a ->
-                                GroupRow(k.label, k.icon(), k.accent().tone(), subtitle = a.display,
-                                    onClick = { nav.browse(c.accounts(k).home(a.id)) }, trailing = { Chevron() })
-                            }
-                        }
-                        if (driveAccounts.isEmpty()) {
-                            GroupRow("Google Drive", com.trydent.files.ui.components.BrandIcons.GoogleDrive, Accent.Blue.tone(), subtitle = "Sign in with your Google account",
-                                onClick = { signInToDrive(null) }, trailing = { Pill("Sign in", Accent.Blue.tone()) })
-                        }
-                        netConnections.forEach { n ->
-                            GroupRow(
-                                n.name, n.type.icon(), n.type.accent().tone(),
-                                subtitle = "${n.typeLabel} · ${n.host}" + (n.share?.let { " · $it" } ?: ""),
-                                onClick = { nav.browse(c.network.home(n)) }, trailing = { Chevron() },
-                            )
-                        }
-                        if (netConnections.isEmpty()) {
-                            GroupRow("Network share", Icons.Rounded.Lan, Accent.Teal.tone(), subtitle = "SMB · Find the NAS and PCs on your Wi-Fi",
-                                onClick = soon, trailing = { Chevron() })
-                            GroupRow("SFTP", Icons.Rounded.Terminal, Accent.Purple.tone(), subtitle = "Files over SSH",
-                                onClick = soon, trailing = { Chevron() })
-                        } else {
-                            GroupRow("Add a connection", Icons.Rounded.Lan, Accent.Teal.tone(), subtitle = "SMB, SFTP, WebDAV or FTP, found on your Wi-Fi or typed in",
-                                onClick = soon)
-                        }
-                    }
-                }
-
-                item(key = "tools-h") { SectionHeader("Tools") }
-                item(key = "tools") {
-                    GroupCard {
-                        val backupPlans by c.backups.plans.collectAsStateWithLifecycle()
-                        val backupStatus by c.backups.status.collectAsStateWithLifecycle()
-                        GroupRow(
-                            "Backups", androidx.compose.material.icons.Icons.Rounded.Backup, Accent.Green.tone(),
-                            subtitle = com.trydent.files.ui.autobackup.homeSubtitle(
-                                backupPlans, backupStatus, System.currentTimeMillis(),
-                                android.text.format.DateFormat.is24HourFormat(context),
-                            ),
-                            onClick = { nav.openBackups() }, trailing = { Chevron() },
-                        )
-                        GroupRow(
-                            "Storage map", Icons.Rounded.Dashboard, Accent.Blue.tone(),
-                            subtitle = "See what takes up space",
-                            onClick = { nav.push(Route.StorageMap) }, trailing = { Chevron() },
-                        )
-                        GroupRow(
-                            "APK cleanup", Icons.Rounded.Android, FileKind.Apk.tone(),
-                            subtitle = "Old app versions and installers you no longer need",
-                            onClick = { nav.push(Route.ApkCleanup) }, trailing = { Chevron() },
-                        )
-                        if (rooted) GroupRow(
-                            "Module zip cleanup", Icons.Rounded.Extension, Accent.Purple.tone(),
-                            subtitle = "Old Magisk, KernelSU and APatch module zips",
-                            onClick = { nav.push(Route.ModuleZips) }, trailing = { Chevron() },
-                        )
                     }
                 }
             }

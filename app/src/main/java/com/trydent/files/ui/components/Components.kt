@@ -151,6 +151,9 @@ fun highlighted(text: String, words: List<String>): AnnotatedString {
     }
 }
 
+/** False while Home is being rearranged: rows don't open anything then (holding and dragging moves them). */
+val LocalRowClicksEnabled = compositionLocalOf { true }
+
 @Composable
 fun GroupRow(
     title: String,
@@ -169,7 +172,7 @@ fun GroupRow(
     ) {
         Row(
             Modifier
-                .then(if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier)
+                .then(if (onClick != null) Modifier.clickable(enabled = enabled && LocalRowClicksEnabled.current, onClick = onClick) else Modifier)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
