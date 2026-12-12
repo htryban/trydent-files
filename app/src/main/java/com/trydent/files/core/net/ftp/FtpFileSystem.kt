@@ -1,5 +1,6 @@
 package com.trydent.files.core.net.ftp
 
+import com.trydent.files.core.net.caseOnly
 import com.trydent.files.core.net.FtpTls
 import com.trydent.files.core.net.NetConnection
 import com.trydent.files.core.net.NetFileSystem
@@ -32,6 +33,10 @@ import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.time.Duration
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.util.Calendar
+import kotlin.math.abs
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
@@ -231,7 +236,8 @@ class FtpFileSystem(
 
     private fun child(dir: String, name: String) = if (dir.endsWith("/")) dir + name else "$dir/$name"
 
-    private fun item(dir: String, f: FTPFile, ftp: FTPClient): FileItem {
+    private fun item(dir: String, f: FTPFile, c: Conn): FileItem {
+        val ftp = c.ftp
         val path = child(dir, f.name)
         var isDir = f.isDirectory
         var size = f.size
@@ -244,7 +250,7 @@ class FtpFileSystem(
             location = FsLocation(id, path),
             isDirectory = isDir,
             size = if (isDir) 0 else size.coerceAtLeast(0),
-            lastModified = f.timestamp?.timeInMillis ?: 0,
+            lastModified = if (c.mlsd) f.timestamp?.timeInMillis ?: 0 else listTime(f),
             isSymlink = f.isSymbolicLink,
             linkTarget = f.link,
         )
@@ -263,15 +269,45 @@ class FtpFileSystem(
         }
         // A refused listing (no such folder, no access) comes back as an empty array.
         if (!FTPReply.isPositiveCompletion(ftp.replyCode)) throw refusal(ftp)
-        return raw.filterNotNull().filter { f ->
+        val files = raw.filterNotNull().filter { f ->
             f.name != null && f.name != "." && f.name != ".." &&
                 !f.rawListing.orEmpty().let { it.contains("type=cdir", true) || it.contains("type=pdir", true) }
         }
+        if (!c.mlsd) calibrate(ftp, dir, files)
+        return files
+    }
+
+    /**
+     * LIST times carry no time zone: most Unix servers (vsftpd, ProFTPD, pyftpdlib) send UTC, Windows and FileZilla
+     * servers their own local time. [listShift] is what to add to a listing's clock time read as UTC, measured once
+     * against MDTM, which is always UTC. Until then (or with no MDTM) the times are taken as UTC.
+     */
+    @Volatile private var listShift: Long? = null
+    @Volatile private var mdtmTried = false
+
+    /** The clock time a listing showed, read as UTC (commons-net parsed it in the phone's zone). */
+    private fun wallAsUtc(t: Calendar): Long = LocalDateTime.of(
+        t.get(Calendar.YEAR), t.get(Calendar.MONTH) + 1, t.get(Calendar.DAY_OF_MONTH),
+        t.get(Calendar.HOUR_OF_DAY), t.get(Calendar.MINUTE), t.get(Calendar.SECOND),
+    ).toInstant(ZoneOffset.UTC).toEpochMilli()
+
+    private fun listTime(f: FTPFile): Long = f.timestamp?.let { wallAsUtc(it) + (listShift ?: 0L) } ?: 0L
+
+    private fun calibrate(ftp: FTPClient, dir: String, files: List<FTPFile>) {
+        if (listShift != null || mdtmTried) return
+        // A file whose line shows the time of day ("Dec 12 14:39", "12-12-26 02:39PM"), not just the year.
+        val f = files.firstOrNull { it.isFile && it.timestamp != null && TIME_OF_DAY.containsMatchIn(it.rawListing.orEmpty()) }
+            ?: return
+        mdtmTried = true
+        val real = runCatching { ftp.mdtmInstant(child(dir, f.name)) }.getOrNull() ?: return
+        val quarter = 15 * 60_000L
+        val shift = Math.round((real.toEpochMilli() - wallAsUtc(f.timestamp)).toDouble() / quarter) * quarter
+        if (abs(shift) <= 14 * 3_600_000L) listShift = shift
     }
 
     override suspend fun list(path: String): List<FileItem> = pooled { c ->
         val dir = path.trimEnd('/').ifEmpty { "/" }
-        read(c, dir).map { item(dir, it, c.ftp) }
+        read(c, dir).map { item(dir, it, c) }
     }
 
     private fun lookup(c: Conn, path: String): FileItem? {
@@ -281,13 +317,21 @@ class FtpFileSystem(
         if (c.mlsd) {
             val f = c.ftp.mlistFile(p)
             if (f != null && f.name != null) {
-                return item(parent, f.also { it.name = p.substringAfterLast('/') }, c.ftp)
+                return item(parent, f.also { it.name = p.substringAfterLast('/') }, c)
             }
             if (c.ftp.replyCode != 550 && !FTPReply.isPositiveCompletion(c.ftp.replyCode)) throw refusal(c.ftp)
             return null
         }
         val name = p.substringAfterLast('/')
-        return runCatching { read(c, parent) }.getOrNull()?.firstOrNull { it.name == name }?.let { item(parent, it, c.ftp) }
+        // Only the server refusing the parent's listing (it isn't there, no access) means "not found". A dropped
+        // connection must reach [pooled] as the IOException it is, or an existing file would look missing.
+        val listing = try {
+            read(c, parent)
+        } catch (e: FsException) {
+            if (e is NetProblem) throw e
+            return null
+        }
+        return listing.firstOrNull { it.name == name }?.let { item(parent, it, c) }
     }
 
     override suspend fun stat(path: String): FileItem = pooled { c -> lookup(c, path) ?: throw FsException("Not found") }
@@ -433,7 +477,7 @@ class FtpFileSystem(
 
     private fun remove(c: Conn, it: FileItem) {
         if (it.isDirectory && !it.isSymlink) {
-            read(c, it.path).forEach { f -> remove(c, item(it.path, f, c.ftp)) }
+            read(c, it.path).forEach { f -> remove(c, item(it.path, f, c)) }
             if (!c.ftp.removeDirectory(it.path)) throw refusal(c.ftp)
         } else if (!c.ftp.deleteFile(it.path)) {
             throw refusal(c.ftp)
@@ -442,7 +486,12 @@ class FtpFileSystem(
 
     override suspend fun rename(path: String, newName: String): String = pooled { c ->
         val dst = path.trimEnd('/').substringBeforeLast('/', "").let { "$it/$newName" }
-        if (lookup(c, dst) != null) throw FsException("“$newName” already exists")
+        val taken = if (caseOnly(path.trimEnd('/'), dst)) {
+            // A case-insensitive server finds the file itself under the new name: only an entry with exactly
+            // that name is in the way.
+            read(c, dst.substringBeforeLast('/').ifEmpty { "/" }).any { it.name == newName }
+        } else lookup(c, dst) != null
+        if (taken) throw FsException("“$newName” already exists")
         if (!c.ftp.rename(path, dst)) throw refusal(c.ftp)
         dst
     }
@@ -472,6 +521,7 @@ class FtpFileSystem(
     }
 
     private companion object {
+        val TIME_OF_DAY = Regex("""\b\d{1,2}:\d{2}""")
         const val MAX_CONNECTIONS = 4
         const val CONNECT_TIMEOUT = 10_000
         const val IO_TIMEOUT = 60_000

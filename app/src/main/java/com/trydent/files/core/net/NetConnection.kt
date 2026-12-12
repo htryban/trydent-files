@@ -132,3 +132,6 @@ interface NetFileSystem : FileSystem {
     suspend fun test(): NetTestResult
     fun close()
 }
+
+/** [src] and [dst] differ only in letter case (IMG.JPG -> IMG.jpg): on a case-insensitive server they're one item. */
+internal fun caseOnly(src: String, dst: String): Boolean = src != dst && src.equals(dst, ignoreCase = true)

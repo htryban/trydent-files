@@ -279,8 +279,9 @@ fun ConnectionSheet(
     fun save() {
         if (!valid()) return
         if (type == NetType.Sftp && !c.network.hostKeys.isKnown(host.trim(), portNumber ?: 22)) runTest(true)
-        // A certificate nobody vetted yet: connect once so the trust dialog can show it.
-        else if (usesCert && pinned == null && initial == null) runTest(true)
+        // A certificate nobody vetted yet: connect once so the trust dialog can show it. That includes an edit
+        // that dropped the pin (new host, URL or encryption): saved unpinned, the next connection would fail.
+        else if (usesCert && pinned == null && (initial == null || initial.pinnedCert != null)) runTest(true)
         else scope.launch { doSave() }
     }
 

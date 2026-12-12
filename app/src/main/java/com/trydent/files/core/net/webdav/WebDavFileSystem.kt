@@ -57,7 +57,10 @@ class WebDavFileSystem(
     override val isRemote = true
 
     private val trust = PinnedTrust(connection.id, connection.host, connection.port, connection.pinnedCert)
-    private val auth = DavAuth(connection.username) { secrets()?.password.orEmpty() }
+    private val auth = DavAuth(connection.username, { secrets()?.password.orEmpty() }) { u ->
+        // Only the server's own addresses (main or second), with the same scheme and port.
+        bases.values.any { it.scheme == u.scheme && it.host.equals(u.host, ignoreCase = true) && it.port == u.port }
+    }
     @Volatile private var warmed = false
     @Volatile private var lastServer: String? = null
 
@@ -308,14 +311,19 @@ class WebDavFileSystem(
 
     override suspend fun openOutput(path: String): OutputStream = io {
         warmUp()
-        Upload(path)
+        Upload(path, replaces = existsNow(path))
     }
+
+    /** Whether [path] is there now. Unsure (the check failed) counts as yes, so nothing is deleted on a guess. */
+    private fun existsNow(path: String): Boolean = runCatching {
+        http.newCall(builder(url(path)).head().build()).execute().use { it.code != 404 }
+    }.getOrDefault(true)
 
     /**
      * A PUT streamed from the caller's writes: chunks go through a small queue to a thread that runs
      * the request, so memory stays flat for any file size. [close] waits for the server's answer.
      */
-    private inner class Upload(private val path: String) : OutputStream(), Abortable {
+    private inner class Upload(private val path: String, private val replaces: Boolean) : OutputStream(), Abortable {
         private val queue = ArrayBlockingQueue<ByteArray>(QUEUE_CHUNKS)
         private val buf = ByteArray(CHUNK)
         private var filled = 0
@@ -402,8 +410,9 @@ class WebDavFileSystem(
             aborted = true
             call?.cancel()
             runCatching { worker.join(2000) }
-            // The server may have kept a partial file.
-            runCatching { http.newCall(builder(url(path)).delete().build()).execute().close() }
+            // The server may have kept a partial file. Only one this upload created is removed: when it was
+            // replacing a file, many servers (Nextcloud, Apache) still hold the original, which must stay.
+            if (!replaces) runCatching { http.newCall(builder(url(path)).delete().build()).execute().close() }
         }
     }
 
@@ -417,8 +426,16 @@ class WebDavFileSystem(
         expect(http.newCall(req).execute(), 200, 201, 204, what = "“${path.substringAfterLast('/')}” already exists").close()
     }
 
+    /**
+     * Whether [path] is a folder, so requests can name it with the trailing slash: nginx's WebDAV module
+     * refuses DELETE, MOVE and COPY of a folder without it. Unknown (the check failed) counts as a file.
+     */
+    private fun isFolder(path: String): Boolean = runCatching {
+        entries(propfind(path, 0, "<d:resourcetype/>")).firstOrNull { !it.missing }?.let { it.collection || it.href.endsWith("/") }
+    }.getOrNull() ?: false
+
     override suspend fun delete(path: String) = io {
-        val r = http.newCall(builder(url(path)).delete().build()).execute()
+        val r = http.newCall(builder(url(path, folder = isFolder(path))).delete().build()).execute()
         // 207: some of the items inside couldn't be removed.
         if (r.code == 207) { r.close(); throw FsException("Some items couldn't be deleted") }
         expect(r, 200, 202, 204).close()
@@ -436,8 +453,9 @@ class WebDavFileSystem(
 
     /** MOVE or COPY without overwriting. False if the server doesn't do it. */
     private fun transfer(method: String, src: String, dst: String): Boolean {
-        val req = builder(url(src)).method(method, null)
-            .header("Destination", url(dst).toString())
+        val folder = isFolder(src)
+        val req = builder(url(src, folder)).method(method, null)
+            .header("Destination", url(dst, folder).toString())
             .header("Overwrite", "F")
             .build()
         val r = http.newCall(req).execute()

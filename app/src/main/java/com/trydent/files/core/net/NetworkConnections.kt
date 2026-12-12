@@ -30,6 +30,8 @@ class NetworkConnections(context: Context, private val fss: FileSystems, private
     val hostKeys = KnownHosts(File(context.filesDir, "known_hosts"))
     private val secrets = NetSecretStore(context)
     private val file = File(context.filesDir, "network-connections.json")
+    // Before the connections below: they're read from it as the object is made.
+    private val store = SafeFile(file)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val listSerializer = ListSerializer(NetConnection.serializer())
 
@@ -138,17 +140,14 @@ class NetworkConnections(context: Context, private val fss: FileSystems, private
         NetType.Ftp -> FtpFileSystem(c, s)
     }
 
-    private fun read(): List<NetConnection> = runCatching {
-        json.decodeFromString(listSerializer, file.readText())
-    }.getOrDefault(emptyList())
+    private fun read(): List<NetConnection> = store.read { json.decodeFromString(listSerializer, it) }.orEmpty()
 
     private val writer = Dispatchers.IO.limitedParallelism(1)
 
     private fun write() {
         scope.launch(writer) {
-            val tmp = File(file.path + ".tmp")
-            tmp.writeText(json.encodeToString(listSerializer, _connections.value))
-            tmp.renameTo(file)
+            runCatching { store.write(json.encodeToString(listSerializer, _connections.value)) }
+                .onFailure { com.trydent.files.core.diag.DiagLog.e("TFNet", "couldn't save connections", it) }
         }
     }
 }

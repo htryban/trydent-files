@@ -1,5 +1,6 @@
 package com.trydent.files.core.net.sftp
 
+import com.trydent.files.core.net.caseOnly
 import com.trydent.files.core.net.NetConnection
 import com.trydent.files.core.net.NetFileSystem
 import com.trydent.files.core.net.NetProblem
@@ -139,12 +140,15 @@ class SftpFileSystem(
 
     /** Runs [block] on the connection; reconnects once if it had dropped. */
     private suspend fun <T> io(block: (SFTPClient) -> T): T = withContext(Dispatchers.IO) {
+        var used: SFTPClient? = null
         try {
-            block(client())
+            block(client().also { used = it })
         } catch (e: Exception) {
             if (e is FsException) throw e
             if (e is IOException && e !is SFTPException) {
-                reset()
+                // Several operations can fail on the same dropped connection at once: only the one whose
+                // client is still current resets it; the rest retry on the new connection.
+                synchronized(lock) { if (used == null || sftp === used) reset() }
                 try { block(client()) } catch (e2: Exception) { throw map(e2) }
             } else throw map(e)
         }
@@ -241,7 +245,12 @@ class SftpFileSystem(
 
     override suspend fun rename(path: String, newName: String): String = io { s ->
         val dst = path.substringBeforeLast('/', "").let { "$it/$newName" }
-        if (s.statExistence(dst) != null) throw FsException("“$newName” already exists")
+        val taken = if (caseOnly(path, dst)) {
+            // A case-insensitive server reports the file itself under the new name: only an entry with exactly
+            // that name is in the way.
+            s.ls(path.substringBeforeLast('/', "").ifEmpty { "/" }).any { it.name == newName }
+        } else s.statExistence(dst) != null
+        if (taken) throw FsException("“$newName” already exists")
         s.rename(path, dst)
         dst
     }

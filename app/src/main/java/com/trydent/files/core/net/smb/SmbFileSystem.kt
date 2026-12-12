@@ -1,5 +1,6 @@
 package com.trydent.files.core.net.smb
 
+import com.trydent.files.core.net.caseOnly
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.msfscc.FileAttributes
 import com.hierynomus.mserref.NtStatus
@@ -128,7 +129,11 @@ class SmbFileSystem(
         Socket().use { it.connect(InetSocketAddress(host, connection.port), CONNECT_TIMEOUT) }
     }
 
+    /** Goes up with every [reset]: an operation only tears down the session it failed on, not a newer one. */
+    @Volatile private var generation = 0
+
     private fun reset() = synchronized(lock) {
+        generation++
         shares.values.forEach { runCatching { it.close() } }
         shares.clear()
         runCatching { session?.close() }
@@ -179,12 +184,15 @@ class SmbFileSystem(
 
     /** Runs [block] on the open connection; reconnects once if it had dropped. */
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) {
+        val started = generation
         try {
             block()
         } catch (e: Exception) {
             if (e is FsException) throw e
             if (dropped(e)) {
-                reset()
+                // Several operations can fail on the same dropped session at once: the first one resets it,
+                // the rest retry on the new one instead of tearing that down too.
+                synchronized(lock) { if (generation == started) reset() }
                 try { block() } catch (e2: Exception) { throw map(e2) }
             } else throw map(e)
         }
@@ -403,7 +411,13 @@ class SmbFileSystem(
         val a = target(src); val b = target(dst)
         if (a.share == null || a.rel.isEmpty() || a.share != b.share) return@io false
         val s = diskShare(a.share)
-        if (s.fileExists(b.rel) || s.folderExists(b.rel)) throw FsException("“${dst.substringAfterLast('/')}” already exists")
+        val taken = if (caseOnly(src, dst)) {
+            // On a case-insensitive share the "existing" item is this one: only a separate item with exactly
+            // the new name (a case-sensitive share) is in the way.
+            val name = b.rel.substringAfterLast('\\')
+            s.list(b.rel.substringBeforeLast('\\', "")).any { it.fileName == name }
+        } else s.fileExists(b.rel) || s.folderExists(b.rel)
+        if (taken) throw FsException("“${dst.substringAfterLast('/')}” already exists")
         val dir = s.folderExists(a.rel)
         val entry = s.open(
             a.rel, EnumSet.of(AccessMask.DELETE), null, SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN,

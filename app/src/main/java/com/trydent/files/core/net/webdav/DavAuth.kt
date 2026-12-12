@@ -2,6 +2,7 @@ package com.trydent.files.core.net.webdav
 
 import okhttp3.Authenticator
 import okhttp3.Credentials
+import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
@@ -13,8 +14,14 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Basic and Digest login for one server. Answers a 401 once, remembers which scheme the server wants,
  * and then sends the credentials with every request so uploads don't need a second round trip.
+ * Credentials only ever go to [allowed] addresses (the server's own scheme, host and port): never to
+ * another host a redirect points at, nor over plain http after https.
  */
-internal class DavAuth(private val user: String, private val password: () -> String) : Interceptor, Authenticator {
+internal class DavAuth(
+    private val user: String,
+    private val password: () -> String,
+    private val allowed: (HttpUrl) -> Boolean,
+) : Interceptor, Authenticator {
     private class Digest(val realm: String, val nonce: String, val opaque: String?, val qop: String?, val algorithm: String) {
         val count = AtomicInteger(0)
     }
@@ -31,7 +38,7 @@ internal class DavAuth(private val user: String, private val password: () -> Str
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val req = chain.request()
-        if (user.isEmpty() || req.header("Authorization") != null) return chain.proceed(req)
+        if (user.isEmpty() || req.header("Authorization") != null || !allowed(req.url)) return chain.proceed(req)
         val d = digest
         val value = when {
             d != null -> digestHeader(d, req)
@@ -42,7 +49,7 @@ internal class DavAuth(private val user: String, private val password: () -> Str
     }
 
     override fun authenticate(route: Route?, response: Response): Request? {
-        if (user.isEmpty()) return null
+        if (user.isEmpty() || !allowed(response.request.url)) return null
         // A body that was streamed once can't be sent again; the caller warms the login up first.
         if (response.request.body?.isOneShot() == true) return null
         val had = response.request.header("Authorization")

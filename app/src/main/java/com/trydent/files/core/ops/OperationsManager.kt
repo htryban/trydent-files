@@ -20,6 +20,7 @@ import com.trydent.files.core.vfs.FileSystems
 import com.trydent.files.core.vfs.FsException
 import com.trydent.files.core.vfs.FsLocation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -443,7 +444,61 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
     fun transfer(items: List<FileItem>, dest: FsLocation, move: Boolean, fromClipboard: Boolean = false) {
         if (items.isEmpty()) return
         if (busy) { message("Another operation is still running"); return }
-        runTransfer(items, dest, move, fromClipboard, null)
+        if (_conflict.value != null) return
+        scope.launch {
+            // Names already taken in the destination: ask whether to replace them, keep both or skip.
+            val found = runCatching { conflicts(items, dest, move) }.getOrElse { emptyMap() }
+            if (found.isEmpty()) {
+                runTransfer(items, dest, move, fromClipboard, null)
+                return@launch
+            }
+            val answer = CompletableDeferred<ConflictChoice?>()
+            conflictAnswer = answer
+            _conflict.value = TransferConflict(
+                names = found.values.map { it.name },
+                replaceable = found.values.count { it.replaceable },
+                where = place(dest),
+            )
+            val choice = answer.await()
+            if (choice == null) return@launch
+            if (busy) { message("Another operation is still running"); return@launch }
+            runTransfer(items, dest, move, fromClipboard, null, found.mapValues { (_, c) ->
+                if (choice == ConflictChoice.Replace && !c.replaceable) ConflictChoice.KeepBoth else choice
+            })
+        }
+    }
+
+    /** A name in the destination that an item of a paste would take. */
+    private class Clash(val name: String, val replaceable: Boolean)
+
+    /**
+     * The items of a transfer whose name is already taken in [dest], by index. Copying into the folder the item is in
+     * isn't one: the copy simply gets a new name. Only a file over a file can be replaced; folders are kept side by side.
+     */
+    private suspend fun conflicts(items: List<FileItem>, dest: FsLocation, move: Boolean): Map<Int, Clash> = withContext(Dispatchers.IO) {
+        val destFs = fss[dest]
+        val out = LinkedHashMap<Int, Clash>()
+        for ((i, item) in items.withIndex()) {
+            if (item.location.parent == dest) continue
+            val name = if (fss[item.location].id == destFs.id) item.name else item.copyName
+            val path = dest.child(name).path
+            if (!destFs.exists(path)) continue
+            val there = runCatching { destFs.stat(path) }.getOrNull()
+            out[i] = Clash(name, !item.isDirectory && there?.isDirectory == false)
+        }
+        out
+    }
+
+    private val _conflict = MutableStateFlow<TransferConflict?>(null)
+    /** A paste waiting for the user to say what to do with names already taken (see [answerConflict]). */
+    val conflict: StateFlow<TransferConflict?> = _conflict.asStateFlow()
+    private var conflictAnswer: CompletableDeferred<ConflictChoice?>? = null
+
+    /** Null cancels the paste. */
+    fun answerConflict(choice: ConflictChoice?) {
+        _conflict.value = null
+        conflictAnswer?.complete(choice)
+        conflictAnswer = null
     }
 
     /** What a continue or a start over of an interrupted copy or move carries into [runTransfer]. */
@@ -457,7 +512,10 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
         val purge: List<String> = emptyList(),
     )
 
-    private fun runTransfer(items: List<FileItem>, dest: FsLocation, move: Boolean, fromClipboard: Boolean, resume: Resume?) {
+    private fun runTransfer(
+        items: List<FileItem>, dest: FsLocation, move: Boolean, fromClipboard: Boolean, resume: Resume?,
+        clashes: Map<Int, ConflictChoice> = emptyMap(),
+    ) {
         val verb = if (move) "Moving" else "Copying"
         launchJob {
             val destFs = fss[dest]
@@ -475,6 +533,7 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                     journal.update { it.copy(bytesDone = v.bytesDone, bytesTotal = v.bytesTotal, filesDone = v.filesDone, filesTotal = v.filesTotal) }
                 }
             }
+            var skippedClashes = 0
             try {
                 // Start over: what this job created goes first, only those names.
                 for (t in resume?.purge.orEmpty()) {
@@ -483,7 +542,8 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                 }
                 // Size up the job first so progress is meaningful.
                 var bytes = 0L; var files = 0
-                for (item in items) {
+                for ((i, item) in items.withIndex()) {
+                    if (clashes[i] == ConflictChoice.Skip) continue
                     val (b, f) = measure(fss[item.location], item)
                     bytes += b; files += f
                 }
@@ -497,7 +557,12 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                         (dest.path == item.path || dest.path.startsWith(item.path.trimEnd('/') + "/"))
                     ) throw FsException("Can't put “${item.name}” inside itself")
                     if (move && item.location.parent == dest) continue // already here
+                    val clash = clashes[i]
+                    if (clash == ConflictChoice.Skip) { skippedClashes++; continue }
                     val sameFs = srcFs.id == destFs.id
+                    // Replace: the copy goes under a free name first and takes the old one's place only once it's
+                    // complete, so a failed or cancelled copy never costs the file it was replacing.
+                    val replacing = if (clash == ConflictChoice.Replace) (if (sameFs) item.name else item.copyName) else null
                     val chosen = targets[i]
                     val target = dest.child(chosen ?: uniqueName(destFs, dest, if (sameFs) item.name else item.copyName))
                     if (chosen == null) {
@@ -524,12 +589,17 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                             if (move) srcFs.delete(item.path)
                         }
                     }
+                    if (replacing != null && target.name != replacing) {
+                        destFs.delete(dest.child(replacing).path)
+                        destFs.rename(target.path, replacing)
+                    }
                     if (move) item.location.parent?.let { _changes.tryEmit(it) }
                 }
                 if (move && fromClipboard) _clipboard.value = null
                 done(if (move) "Moved" else "Copied")
                 finish("${if (move) "Moved" else "Copied"} $subject to $where", true)
                 if (resume != null && resume.skipped > 0) message("${plural(resume.skipped)} no longer there: skipped")
+                if (skippedClashes > 0) message("${plural(skippedClashes)} already there: skipped")
             } catch (e: CancellationException) {
                 message("${verb.removeSuffix("ing")}ing cancelled")
                 cancelled()
@@ -857,3 +927,9 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
 
     private fun plural(n: Int) = if (n == 1) "1 item" else "$n items"
 }
+
+/** What to do with a name a paste would take that's already in the destination. */
+enum class ConflictChoice { Replace, KeepBoth, Skip }
+
+/** A paste waiting on [OperationsManager.answerConflict]: [replaceable] of the [names] are files over files. */
+data class TransferConflict(val names: List<String>, val replaceable: Int, val where: String)

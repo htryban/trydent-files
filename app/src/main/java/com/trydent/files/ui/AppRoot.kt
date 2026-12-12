@@ -246,6 +246,39 @@ fun AppRoot() {
             dismissButton = { androidx.compose.material3.TextButton(onClick = { container.ops.answerBattery(false) }) { Text("Not now") } },
         )
     }
+    val conflict by container.ops.conflict.collectAsStateWithLifecycle()
+    conflict?.let { c ->
+        val one = c.names.size == 1
+        val folders = c.names.size - c.replaceable
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { container.ops.answerConflict(null) },
+            title = { Text(if (one) "“${c.names[0]}” is already there" else "${c.names.size} items are already there") },
+            text = {
+                Text(buildString {
+                    if (one) append("${c.where} already has an item with this name.")
+                    else {
+                        append("${c.where} already has items with these names: ")
+                        append(c.names.take(3).joinToString(", ") { "“$it”" })
+                        if (c.names.size > 3) append(" and ${c.names.size - 3} more")
+                        append(".")
+                    }
+                    if (c.replaceable > 0) append(" Replacing can't be undone.")
+                    if (folders > 0) append(if (one) " Folders aren't replaced: the new one gets its own name." else " Folders aren't replaced: new ones get their own name.")
+                })
+            },
+            // Four choices don't fit in a row: one under the other, the way Material stacks long actions.
+            confirmButton = {
+                androidx.compose.foundation.layout.Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
+                    if (c.replaceable > 0) androidx.compose.material3.TextButton(onClick = { container.ops.answerConflict(com.trydent.files.core.ops.ConflictChoice.Replace) }) {
+                        Text(if (one) "Replace" else "Replace files", color = androidx.compose.material3.MaterialTheme.colorScheme.error)
+                    }
+                    androidx.compose.material3.TextButton(onClick = { container.ops.answerConflict(com.trydent.files.core.ops.ConflictChoice.KeepBoth) }) { Text("Keep both") }
+                    androidx.compose.material3.TextButton(onClick = { container.ops.answerConflict(com.trydent.files.core.ops.ConflictChoice.Skip) }) { Text(if (one) "Skip" else "Skip these") }
+                    androidx.compose.material3.TextButton(onClick = { container.ops.answerConflict(null) }) { Text("Cancel") }
+                }
+            },
+        )
+    }
     val holder = rememberSaveableStateHolder()
     val adaptive = currentWindowAdaptiveInfo()
     val windowWidth = currentWindowDpSize().width

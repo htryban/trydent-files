@@ -46,11 +46,20 @@ class PinnedTrust(
 
     override fun getAcceptedIssuers(): Array<X509Certificate> = system.acceptedIssuers
 
-    /** A pinned certificate is accepted whatever name it has; any other must match the host as usual. */
+    /**
+     * A pinned certificate is accepted whatever name it has; any other must match the host as usual. The
+     * connection's own name counts too: reached through its second address (a Tailscale 100.x one), a
+     * server still presents the certificate for its real name, which the system already trusts.
+     */
     val hostnameVerifier = HostnameVerifier { name: String, session: SSLSession ->
         val leaf = runCatching { session.peerCertificates.firstOrNull() as? X509Certificate }.getOrNull()
-        if (pinned != null && leaf != null && fingerprint(leaf).equals(pinned, ignoreCase = true)) true
-        else HttpsURLConnection.getDefaultHostnameVerifier().verify(name, session)
+        val default = HttpsURLConnection.getDefaultHostnameVerifier()
+        when {
+            pinned != null && leaf != null && fingerprint(leaf).equals(pinned, ignoreCase = true) -> true
+            default.verify(name, session) -> true
+            !name.equals(host, ignoreCase = true) && default.verify(host, session) -> true
+            else -> false
+        }
     }
 
     /** A TLS 1.2+ context that uses this trust manager. */

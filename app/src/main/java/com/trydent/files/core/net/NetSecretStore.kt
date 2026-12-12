@@ -24,6 +24,7 @@ class NetSecretStore(context: Context, fileName: String = "network-secrets.json"
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = MapSerializer(String.serializer(), String.serializer())
     private val lock = Any()
+    private val store = SafeFile(file)
     private var blobs: MutableMap<String, String> = read()
 
     fun get(id: String): NetSecrets? = synchronized(lock) {
@@ -43,14 +44,15 @@ class NetSecretStore(context: Context, fileName: String = "network-secrets.json"
 
     fun remove(id: String) = synchronized(lock) { if (blobs.remove(id) != null) write() }
 
-    private fun read(): MutableMap<String, String> = runCatching {
-        json.decodeFromString(serializer, file.readText()).toMutableMap()
-    }.getOrDefault(mutableMapOf())
+    private fun read(): MutableMap<String, String> =
+        store.read { json.decodeFromString(serializer, it) }?.toMutableMap() ?: mutableMapOf()
 
     private fun write() {
-        val tmp = File(file.path + ".tmp")
-        tmp.writeText(json.encodeToString(serializer, blobs))
-        tmp.renameTo(file)
+        try {
+            store.write(json.encodeToString(serializer, blobs))
+        } catch (e: Exception) {
+            throw FsException("Couldn't save the password on this phone", e)
+        }
     }
 
     private fun key(): SecretKey {

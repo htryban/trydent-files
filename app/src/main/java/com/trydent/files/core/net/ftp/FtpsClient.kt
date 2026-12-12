@@ -4,6 +4,7 @@ import com.trydent.files.core.net.PinnedTrust
 import org.apache.commons.net.ftp.FTPSClient
 import java.net.Socket
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 
 /**
@@ -15,7 +16,7 @@ import javax.net.ssl.SSLSocket
 internal class FtpsClient(
     implicit: Boolean,
     private val ssl: SSLContext,
-    trust: PinnedTrust,
+    private val trust: PinnedTrust,
     private val host: String,
     private val port: Int,
 ) : FTPSClient(implicit, ssl) {
@@ -43,6 +44,12 @@ internal class FtpsClient(
         tls.useClientMode = true
         tls.enabledProtocols = arrayOf("TLSv1.2")
         tls.startHandshake()
+        // The data connection's certificate must pass the same name check as the control connection's:
+        // trusting the chain alone would accept any publicly valid certificate for any name.
+        if (!trust.hostnameVerifier.verify(host, tls.session)) {
+            runCatching { tls.close() }
+            throw SSLPeerUnverifiedException("The data connection's certificate doesn't belong to $host")
+        }
         return tls
     }
 }
