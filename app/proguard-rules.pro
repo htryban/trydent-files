@@ -4,6 +4,9 @@
 -keep class com.rapid7.** { *; }
 -keep class net.schmizz.** { *; }
 -keep class org.bouncycastle.** { *; }
+# smbj's event bus (mbassador) builds handler invocations by reflection: new X(SubscriptionContext).
+-keep class net.engio.mbassy.** { *; }
+-dontwarn net.engio.mbassy.**
 -dontwarn org.bouncycastle.**
 -dontwarn com.hierynomus.**
 -dontwarn net.schmizz.**

@@ -98,16 +98,26 @@ class BackupService : Service() {
         scope.launch {
             // At most one notification update a second.
             m.status.sample(1_000).collect { all ->
-                val id = synchronized(jobs) { jobs.keys.firstOrNull { all[it]?.activity !is PlanActivity.Idle } ?: jobs.keys.firstOrNull() } ?: current ?: return@collect
+                // Show the plan doing the work, not one queued behind it ("Waiting for Phone Contents").
+                val ids = synchronized(jobs) { jobs.keys.toList() }
+                val id = ids.minByOrNull { rank(all[it]?.activity) } ?: current ?: return@collect
                 val plan = m.plan(id) ?: return@collect
                 val activity = all[id]?.activity ?: PlanActivity.Idle
-                val n = BackupNotifications.progress(this@BackupService, id, plan.name, m.destinationLabel(plan), activity, plan.direction == PlanDirection.Download)
+                val n = BackupNotifications.progress(this@BackupService, id, plan.name, m.destinationLabel(plan), activity,
+                    plan.direction == PlanDirection.Download, others = (ids.size - 1).coerceAtLeast(0))
                 runCatching {
                     if (NotificationManagerCompat.from(this@BackupService).areNotificationsEnabled())
                         getSystemService(android.app.NotificationManager::class.java).notify(BackupNotifications.ID_RUNNING, n)
                 }
             }
         }
+    }
+
+    /** Working plans first, then waiting ones, then those not started yet. */
+    private fun rank(a: PlanActivity?): Int = when (a) {
+        is PlanActivity.Copying, is PlanActivity.Scanning, is PlanActivity.Preparing -> 0
+        is PlanActivity.Waiting -> 1
+        else -> 2
     }
 
     private fun startAsForeground(planId: String?, name: String, activity: PlanActivity) {

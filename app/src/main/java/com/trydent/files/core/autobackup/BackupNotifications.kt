@@ -49,13 +49,13 @@ object BackupNotifications {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-    fun progress(context: Context, planId: String, name: String, to: String, activity: PlanActivity, download: Boolean = false): Notification {
+    fun progress(context: Context, planId: String, name: String, to: String, activity: PlanActivity, download: Boolean = false, others: Int = 0): Notification {
         ensureChannels(context)
         val nf = NumberFormat.getIntegerInstance()
         val b = NotificationCompat.Builder(context, CH_RUNNING)
             .setSmallIcon(R.drawable.ic_notify_app)
             .setContentTitle(name)
-            .setSubText(if (download) "From $to" else "To $to")
+            .setSubText((if (download) "From $to" else "To $to") + if (others > 0) " · $others more queued" else "")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setRequestPromotedOngoing(true)
