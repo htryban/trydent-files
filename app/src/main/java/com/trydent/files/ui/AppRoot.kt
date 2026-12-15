@@ -311,6 +311,13 @@ fun AppRoot() {
     LaunchedEffect(Unit) {
         container.ops.done.collect { toast.show(it) }
     }
+    // A message with an Undo button (after a move to the trash).
+    LaunchedEffect(Unit) {
+        container.ops.undo.collect { offer ->
+            snackbar.currentSnackbarData?.dismiss()
+            if (snackbar.showSnackbar(offer.text, offer.label, withDismissAction = true) == androidx.compose.material3.SnackbarResult.ActionPerformed) offer.run()
+        }
+    }
     // A backup notification was tapped (MainActivity): Backups, then that backup's history.
     val openBackup by BackupDeepLink.planId.collectAsState()
     LaunchedEffect(openBackup, active) {
@@ -432,7 +439,10 @@ fun AppRoot() {
     val fabTop = windowHeight - with(density) { sys.getBottom(this).toDp() } - 16.dp - 56.dp
     val cornerFab = if (isRail && tabsBottom + 8.dp <= fabTop) cornerHost else null
     Box(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalCornerFabHost provides cornerFab) {
+        CompositionLocalProvider(
+            LocalCornerFabHost provides cornerFab,
+            com.trydent.files.ui.LocalSnackbarShowing provides (snackbar.currentSnackbarData != null),
+        ) {
         NavFrame(
             type = suiteType,
             cornerFab = cornerFab,
@@ -1096,6 +1106,7 @@ private fun Pane(nav: NavState, tab: Tab, pane: Int, backEnabled: Boolean, corne
                 entry<Route.ApkCleanup> { ScreenFrame { ApkCleanupScreen() } }
                 entry<Route.ModuleZipVersions> { ScreenFrame { ModuleZipVersionsScreen(it.location) } }
                 entry<Route.ModuleZips> { ScreenFrame { ModuleZipCleanupScreen() } }
+                entry<Route.Trash> { ScreenFrame { com.trydent.files.ui.trash.TrashScreen() } }
                 entry<Route.StorageMap> { ScreenFrame { StorageMapScreen() } }
                 entry<Route.Backups> { ScreenFrame { BackupsScreen() } }
                 entry<Route.BackupEditor> { ScreenFrame { BackupEditorScreen(it.planId, it.template) } }

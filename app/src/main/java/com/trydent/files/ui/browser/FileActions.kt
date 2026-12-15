@@ -449,37 +449,7 @@ fun FileActionsHost(state: FileActionsState, onChanged: () -> Unit, shownFolder:
     }
 
     state.delete?.let { items ->
-        val trash = c.fileSystems.find(items[0].location.fsId)?.deleteGoesToTrash == true
-        AlertDialog(
-            onDismissRequest = { state.delete = null },
-            icon = { Icon(Icons.Rounded.Delete, null) },
-            title = {
-                Text(
-                    when {
-                        trash && items.size == 1 -> "Move “${items[0].name}” to trash?"
-                        trash -> "Move ${items.size} items to trash?"
-                        items.size == 1 -> "Delete “${items[0].name}”?"
-                        else -> "Delete ${items.size} items?"
-                    },
-                )
-            },
-            text = {
-                val root = items.any { it.location.fsId == "root" }
-                Text(
-                    when {
-                        trash -> "They go to the Google Drive trash, where they stay for 30 days before being deleted."
-                        root -> "This can't be undone. These are being deleted as root: system files can break your device."
-                        else -> "This can't be undone."
-                    },
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { state.delete = null; c.ops.delete(items) }) {
-                    Text(if (trash) "Move to trash" else "Delete", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { state.delete = null }) { Text("Cancel") } },
-        )
+        DeleteConfirmDialog(items, onDismiss = { state.delete = null }) { state.delete = null; c.ops.delete(items) }
     }
 
     state.chmod?.let { item ->
@@ -528,7 +498,7 @@ fun includedMessage(name: String, location: FsLocation) =
     "“$name” shows up in search" + (if (SearchExclusions.isDevice(location.fsId)) " and categories" else "") + " again"
 
 @Composable
-private fun SheetAction(icon: ImageVector, label: String, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun SheetAction(icon: ImageVector, label: String, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     val color = when {
         danger -> MaterialTheme.colorScheme.error
         !enabled -> MaterialTheme.colorScheme.onSurfaceVariant

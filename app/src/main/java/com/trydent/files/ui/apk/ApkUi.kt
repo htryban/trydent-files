@@ -54,7 +54,7 @@ fun ApkIcon(info: ApkInfo, modifier: Modifier = Modifier, size: Dp = 40.dp) {
 /** "Delete 3 APK files?" with what it frees; [note] says what stays. */
 @Composable
 fun DeleteApksDialog(files: List<ApkInfo>, note: String?, onDismiss: () -> Unit, onConfirm: () -> Unit) =
-    DeleteFilesDialog(files.map { it.name }, files.sumOf { it.size }, "APK files", note, onDismiss, onConfirm)
+    DeleteFilesDialog(files.map { it.name }, files.sumOf { it.size }, "APK files", note, onDismiss, onConfirm, files.filter { it.location.fsId == "local" }.map { it.location.path })
 
 /** Short folder name for lists: "Download" or "Download/Old" relative to the storage root. */
 fun ApkInfo.folderLabel(primary: String): String = location.folderLabel(primary)

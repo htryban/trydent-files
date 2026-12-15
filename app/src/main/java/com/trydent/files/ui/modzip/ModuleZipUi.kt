@@ -89,4 +89,4 @@ suspend fun installModuleZip(context: Context, c: AppContainer, zip: ModuleZip, 
 
 @Composable
 fun DeleteModuleZipsDialog(files: List<ModuleZip>, note: String?, onDismiss: () -> Unit, onConfirm: () -> Unit) =
-    DeleteFilesDialog(files.map { it.name }, files.sumOf { it.size }, "module zips", note, onDismiss, onConfirm)
+    DeleteFilesDialog(files.map { it.name }, files.sumOf { it.size }, "module zips", note, onDismiss, onConfirm, files.filter { it.location.fsId == "local" }.map { it.location.path })

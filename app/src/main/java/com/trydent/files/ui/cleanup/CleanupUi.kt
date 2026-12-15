@@ -116,7 +116,7 @@ fun NothingHere(text: String) {
     }
 }
 
-/** "Delete 3 APK files?" with what it frees; [note] says what stays. */
+/** "Delete 3 APK files?" with what it frees; [note] says what stays. [paths] are the local files, to tell what goes to the trash. */
 @Composable
 fun DeleteFilesDialog(
     names: List<String>,
@@ -125,22 +125,45 @@ fun DeleteFilesDialog(
     note: String?,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    paths: List<String> = emptyList(),
 ) {
+    val c = com.trydent.files.LocalAppContainer.current
+    val trashed = paths.count { c.localFs.deletesToTrash(it) }
+    val all = trashed > 0 && trashed == names.size
+    val mixed = trashed > 0 && !all
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Rounded.Delete, null) },
-        title = { Text(if (names.size == 1) "Delete “${names[0]}”?" else "Delete ${names.size} $pluralNoun?") },
+        title = {
+            Text(
+                when {
+                    all && names.size == 1 -> "Move “${names[0]}” to trash?"
+                    all -> "Move ${names.size} $pluralNoun to trash?"
+                    names.size == 1 -> "Delete “${names[0]}”?"
+                    else -> "Delete ${names.size} $pluralNoun?"
+                },
+            )
+        },
         text = {
             Text(
                 buildString {
-                    append("This frees ${Format.size(bytes)}. ")
+                    if (all) append(if (names.size == 1) "It stays in the trash for 30 days. " else "They stay in the trash for 30 days. ")
+                    else append("This frees ${Format.size(bytes)}. ")
                     if (note != null) append(note).append(' ')
-                    append("This can't be undone.")
+                    if (mixed) {
+                        val rest = names.size - trashed
+                        append("$trashed ${if (trashed == 1) "goes" else "go"} to the trash. $rest can't (the trash can't take ${if (rest == 1) "it" else "them"}) and ${if (rest == 1) "is" else "are"} deleted for good.")
+                    }
+                    else if (!all) append("This can't be undone.")
                 },
                 style = MaterialTheme.typography.bodyMedium,
             )
         },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(if (all) "Move to trash" else "Delete", color = if (all) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+            }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

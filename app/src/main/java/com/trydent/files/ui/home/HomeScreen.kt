@@ -73,6 +73,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -254,11 +257,23 @@ fun HomeScreen() {
     }
     BackHandler(enabled = editing) { finishEditing() }
 
+    // The Trash row's count: other apps use the same trash, so it's read again whenever Home comes back.
+    var trashTick by remember { mutableIntStateOf(0) }
+    val trashChanges by c.trash.changes.collectAsStateWithLifecycle()
+    val rootTrashChanges by c.rootTrash.changes.collectAsStateWithLifecycle()
+    val trashSummary by produceState<Pair<Int, Long>?>(null, trashTick, trashChanges, rootTrashChanges) {
+        val android = runCatching { c.trash.summary() }.getOrNull()
+        // Root items count too; without root they're simply not there.
+        val root = runCatching { c.rootTrash.summary() }.getOrDefault(0 to 0L)
+        value = android?.let { (it.first + root.first) to (it.second + root.second) }
+            ?: root.takeIf { it.first > 0 }
+    }
     val breakdown by c.storageOverview.state.collectAsStateWithLifecycle()
     val overviewLoading by c.storageOverview.loading.collectAsStateWithLifecycle()
     val chartStyle = settings.storageCardStyle
     LifecycleResumeEffect(chartStyle) {
         vm.refresh()
+        trashTick++
         if (chartStyle.needsBreakdown()) {
             c.storageOverview.refresh()
         }
@@ -411,6 +426,14 @@ fun HomeScreen() {
             "Module zip cleanup", Icons.Rounded.Extension, Accent.Purple.tone(),
             subtitle = "Old Magisk, KernelSU and APatch module zips",
             onClick = { nav.push(Route.ModuleZips) }, trailing = { Chevron() },
+        )
+    }
+    toolRows["trash"] = {
+        GroupRow(
+            "Trash", Icons.Rounded.Delete, Accent.Red.tone(),
+            subtitle = trashSummary?.let { (n, bytes) -> if (n == 0) "Empty" else "${Format.items(n)} · ${Format.size(bytes)}" }
+                ?: "Deleted files stay for 30 days",
+            onClick = { nav.push(Route.Trash) }, trailing = { Chevron() },
         )
     }
 

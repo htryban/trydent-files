@@ -21,6 +21,9 @@ class CornerFabHost {
     fun unregister(key: Any) { if (owner == key) { owner = null; content = null } }
 }
 
+/** A snackbar is on screen at the bottom, so the browser's floating button lifts above it. */
+val LocalSnackbarShowing = compositionLocalOf { false }
+
 val LocalCornerFabHost = staticCompositionLocalOf<CornerFabHost?> { null }
 
 /** The host for a screen that owns the corner (top of the active pane, on a rail), else null. */

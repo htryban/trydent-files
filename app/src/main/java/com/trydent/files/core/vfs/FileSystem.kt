@@ -70,6 +70,18 @@ interface FileSystem {
     /** Deleting moves things to a trash the user can restore from (cloud storage). */
     val deleteGoesToTrash: Boolean get() = false
 
+    /** Whether [trashOrDelete] of [path] goes to a trash (cloud storage always; this device when the setting is on and Android can). */
+    fun deletesToTrash(path: String): Boolean = deleteGoesToTrash
+
+    /** [deletesToTrash] holds and the trash is the root one (/data/trydent-trash) rather than Android's or a cloud's. */
+    fun trashesToRoot(path: String): Boolean = false
+
+    /**
+     * What the user's Delete does: [delete], or a move to the trash where [deletesToTrash]. Internal cleanup
+     * (partial copies, the source of a move) keeps calling [delete], which is always permanent here.
+     */
+    suspend fun trashOrDelete(path: String) = delete(path)
+
     /** A link to the item on the web, if it has one (cloud storage). */
     suspend fun webLink(path: String): String? = null
 

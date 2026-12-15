@@ -10,6 +10,7 @@ import android.util.Log
 import com.trydent.files.BuildConfig
 import com.trydent.files.core.net.NetProblem
 import com.trydent.files.core.root.RootManager
+import com.trydent.files.core.storage.RootTrash
 import com.trydent.files.core.vfs.FileItem
 import com.trydent.files.core.vfs.FileSystem
 import com.trydent.files.core.vfs.FileSystems
@@ -384,6 +385,8 @@ private object LocalLister : Lister {
         val base = if (path.endsWith('/')) path else "$path/"
         val out = ArrayList<Lite>(names.size)
         for (n in names) {
+            // Android's trash (renamed `.trashed-…` files and folders) isn't part of the files.
+            if (n.startsWith(".trashed-")) continue
             val st = try { Os.lstat(base + n) } catch (_: ErrnoException) { continue }
             val link = OsConstants.S_ISLNK(st.st_mode)
             out += Lite(n, OsConstants.S_ISDIR(st.st_mode), link, st.st_size, stamp(st))
@@ -399,7 +402,9 @@ private object LocalLister : Lister {
 private class RootLister(private val root: RootManager) : Lister {
     override suspend fun dirStamp(path: String): Long? = runCatching { root.fs().stat(path).mtimeMs }.getOrNull()
     override suspend fun list(path: String): List<Lite>? = runCatching {
-        root.fs().list(path).map { Lite(it.name, it.isDir && !it.isLink, it.isLink, it.size, it.mtimeMs) }
+        // The root trash (/data/trydent-trash) isn't part of the files.
+        root.fs().list(path).filter { path.trimEnd('/') + "/" + it.name != RootTrash.DIR }
+            .map { Lite(it.name, it.isDir && !it.isLink, it.isLink, it.size, it.mtimeMs) }
     }.getOrNull()
 }
 

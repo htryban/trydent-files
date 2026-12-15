@@ -19,6 +19,7 @@ import com.trydent.files.core.vfs.FileSystem
 import com.trydent.files.core.vfs.FileSystems
 import com.trydent.files.core.vfs.FsException
 import com.trydent.files.core.vfs.FsLocation
+import com.trydent.files.core.vfs.LocalFileSystem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -84,6 +85,10 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
     private val exportEnabled: () -> Boolean = { false },
     /** Whether exported clips carry [CLIP_QUIET] (the user's setting; only matters with the LSPosed hook). */
     private val quietEnabled: () -> Boolean = { false },
+    /** Android's trash, for the Undo offered after a delete moved things there. */
+    private val trash: com.trydent.files.core.storage.SystemTrash? = null,
+    /** The root trash, for the Undo of what went there. */
+    private val rootTrash: com.trydent.files.core.storage.RootTrash? = null,
 ) {
     private val _clipboard = MutableStateFlow<ClipState?>(null)
     val clipboard: StateFlow<ClipState?> = _clipboard.asStateFlow()
@@ -151,6 +156,10 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
     private val _done = MutableSharedFlow<String>(extraBufferCapacity = 8)
     /** Short success labels, shown as the quick green toast instead of a snackbar. */
     val done: SharedFlow<String> = _done.asSharedFlow()
+
+    private val _undo = MutableSharedFlow<UndoOffer>(extraBufferCapacity = 8)
+    /** A message with an Undo button (shown as a snackbar), e.g. after a move to the trash. */
+    val undo: SharedFlow<UndoOffer> = _undo.asSharedFlow()
 
     /** Folders whose contents changed; open browsers reload when they see their own location. */
     private val _changes = MutableSharedFlow<FsLocation>(extraBufferCapacity = 32)
@@ -700,27 +709,45 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
     fun delete(items: List<FileItem>): Boolean {
         if (items.isEmpty()) return false
         if (busy) { message("Another operation is still running"); return false }
-        val trash = runCatching { fss[items[0].location].deleteGoesToTrash }.getOrDefault(false)
+        // Per item: cloud storage and eligible local files go to a trash; the rest (Android/data, root) is deleted for good.
+        val toTrash = items.filter { runCatching { fss[it.location].deletesToTrash(it.path) }.getOrDefault(false) }.toSet()
+        val allTrash = toTrash.size == items.size
+        val anyTrash = toTrash.isNotEmpty()
         launchJob {
             startJournal(InterruptedJob(
                 kind = JobKind.Delete, subject = plural(items.size), startedAt = System.currentTimeMillis(),
                 sources = items.map { it.location.toJ() }, filesTotal = items.size,
             ))
             _progress.value = OpProgress(
-                title = if (trash) "Moving ${plural(items.size)} to trash" else "Deleting ${plural(items.size)}",
+                title = if (allTrash) "Moving ${plural(items.size)} to trash" else "Deleting ${plural(items.size)}",
                 filesTotal = items.size,
             )
             val touched = mutableSetOf<FsLocation>()
+            // Items now in Android's trash and in the root trash, for Undo (each restored from the trash it went to).
+            val trashedPaths = mutableListOf<String>()
+            val rootTrashed = mutableListOf<FsLocation>()
             try {
                 items.forEachIndexed { i, item ->
                     coroutineContext.ensureActive()
                     _progress.value = _progress.value?.copy(currentName = item.name, filesDone = i)
                     journal.update { it.copy(filesDone = i) }
-                    fss[item.location].delete(item.path)
+                    // A failed move to the trash throws and stops here: it never turns into a permanent delete.
+                    val toRoot = item in toTrash && fss[item.location].trashesToRoot(item.path)
+                    fss[item.location].trashOrDelete(item.path)
+                    if (toRoot) rootTrashed += item.location
+                    else if (item in toTrash && item.location.fsId == LocalFileSystem.ID) trashedPaths += item.path
                     item.location.parent?.let { touched += it }
                 }
-                done(if (trash) "Moved to trash" else "Deleted")
-                finish("${if (trash) "Moved to trash" else "Deleted"} ${plural(items.size)}", true)
+                val nTrash = toTrash.size
+                val text = when {
+                    allTrash -> "Moved ${plural(items.size)} to trash"
+                    anyTrash -> "Moved ${plural(nTrash)} to trash, deleted ${plural(items.size - nTrash)}"
+                    else -> "Deleted ${plural(items.size)}"
+                }
+                if ((trashedPaths.isNotEmpty() && trash != null) || (rootTrashed.isNotEmpty() && rootTrash != null)) {
+                    _undo.tryEmit(UndoOffer(text, "Undo") { undoTrash(trashedPaths, rootTrashed) })
+                } else done(if (allTrash) "Moved to trash" else if (anyTrash) "Done" else "Deleted")
+                finish(text, true)
             } catch (e: CancellationException) {
                 message("Delete stopped")
                 cancelled()
@@ -733,6 +760,37 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
             }
         }
         return true
+    }
+
+    /** Takes what [delete] just moved to the trash (by original path) back out: [paths] from Android's, [rootItems] from the root trash. */
+    private fun undoTrash(paths: List<String>, rootItems: List<FsLocation>) {
+        scope.launch {
+            val errors = mutableListOf<String>()
+            val parents = mutableSetOf<FsLocation>()
+            val t = trash
+            if (paths.isNotEmpty() && t != null) try {
+                val wanted = paths.map { t.canonical(it) }.toSet()
+                t.restore(t.list().filter { it.path in wanted })
+                paths.mapNotNullTo(parents) { java.io.File(it).parent?.let { p -> FsLocation(LocalFileSystem.ID, p) } }
+            } catch (e: Exception) {
+                errors += e.message ?: "Couldn't restore"
+            }
+            val rt = rootTrash
+            if (rootItems.isNotEmpty() && rt != null) try {
+                val wanted = rootItems.mapNotNull { com.trydent.files.core.storage.RootTrash.canonical(it.path) }.toSet()
+                // Whatever of them was put back before an error still shows up in its folder.
+                try {
+                    // An older trashing of the same path stays where it is: only the newest goes back.
+                    rt.restore(rt.list().filter { it.path in wanted }.groupBy { it.path }.map { (_, v) -> v.maxBy { it.expiresAt } })
+                } finally {
+                    rootItems.mapNotNullTo(parents) { it.parent }
+                }
+            } catch (e: Exception) {
+                errors += e.message ?: "Couldn't restore"
+            }
+            if (errors.isEmpty()) done("Restored") else message(errors.first())
+            parents.forEach { _changes.tryEmit(it) }
+        }
     }
 
     private suspend fun measure(fs: FileSystem, item: FileItem): Pair<Long, Int> {
@@ -942,6 +1000,9 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
 
     private fun plural(n: Int) = if (n == 1) "1 item" else "$n items"
 }
+
+/** A snackbar message with an action ([label]) that runs [run] when tapped. */
+class UndoOffer(val text: String, val label: String, val run: () -> Unit)
 
 /** What to do with a name a paste would take that's already in the destination. */
 enum class ConflictChoice { Replace, KeepBoth, Skip }

@@ -36,6 +36,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Backup
@@ -272,6 +273,7 @@ fun SettingsScreen() {
         }.getOrElse { "Root process didn't start: ${it.message}" } else null
     }
 
+    val rooted = com.trydent.files.ui.modzip.rememberDeviceRooted()
     // Every setting as an entry, so search can filter the same working rows the normal list shows.
     val entries = buildList {
         fun entry(section: String, title: String, terms: String, content: @Composable () -> Unit) {
@@ -401,6 +403,23 @@ fun SettingsScreen() {
                 enabled = s.copyForOtherApps,
                 onClick = { c.settings.setQuietCopy(!s.quietCopy) },
                 trailing = { Switch(checked = s.quietCopy, enabled = s.copyForOtherApps, onCheckedChange = c.settings::setQuietCopy) },
+            )
+        }
+        entry("Browsing", "Use the trash", "trash recycle bin delete deleted restore undo google files photos 30 days") {
+            GroupRow(
+                "Use the trash", Icons.Rounded.Delete, Accent.Red.tone(),
+                subtitle = "Deleted files on this device stay in Android's trash for 30 days. Shared with Google Files and Photos.",
+                onClick = { c.settings.setUseTrash(!s.useTrash) },
+                trailing = { Switch(checked = s.useTrash, onCheckedChange = c.settings::setUseTrash) },
+            )
+        }
+        if (rooted) entry("Browsing", "Root trash", "root trash recycle bin app data android data system data data trydent-trash 30 days delete restore") {
+            GroupRow(
+                "Root trash", Icons.Rounded.Delete, Accent.Red.tone(),
+                subtitle = "Files only root can reach (app data, Android/data, system data on /data) go to a trash kept in /data/trydent-trash for 30 days.",
+                enabled = s.useTrash,
+                onClick = { c.settings.setRootTrash(!s.rootTrash) },
+                trailing = { Switch(checked = s.rootTrash, enabled = s.useTrash, onCheckedChange = c.settings::setRootTrash) },
             )
         }
         entry("Browsing", "Folders first", "folders top directories sort") {

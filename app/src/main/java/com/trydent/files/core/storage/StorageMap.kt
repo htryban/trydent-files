@@ -164,6 +164,8 @@ class StorageScanner(private val root: RootManager) {
         val base = if (dir.endsWith("/")) dir else "$dir/"
         val out = ArrayList<Ent>(names.size)
         for (n in names) {
+            // Android's trash (renamed `.trashed-…` files and folders) isn't part of the files.
+            if (n.startsWith(".trashed-")) continue
             val st = try { Os.lstat(base + n) } catch (_: ErrnoException) { continue }
             val mode = st.st_mode
             when {
@@ -180,6 +182,8 @@ class StorageScanner(private val root: RootManager) {
             try {
                 client.list(dir).mapNotNull { e ->
                     when {
+                        // The root trash isn't part of the files.
+                        dir.trimEnd('/') + "/" + e.name == RootTrash.DIR -> null
                         e.isLink -> null
                         e.isDir -> Ent(e.name, true, 0)
                         OsConstants.S_ISREG(e.mode) -> Ent(e.name, false, e.size)

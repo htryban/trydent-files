@@ -5,6 +5,7 @@ import com.trydent.files.ui.components.TipIconButton
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -119,7 +120,9 @@ fun BrowserFab(
         clipOpen -> 2
         else -> 1
     }
-    AnimatedVisibility(visible, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
+    // Out of the way of a snackbar (its host sits at the bottom of the window), the way a Scaffold lifts its button.
+    val lift by animateDpAsState(if (com.trydent.files.ui.LocalSnackbarShowing.current) 72.dp else 0.dp, label = "fab lift")
+    AnimatedVisibility(visible, Modifier.offset(y = -lift), enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
         AnimatedContent(
             targetState = mode,
             contentAlignment = Alignment.BottomEnd,

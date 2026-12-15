@@ -1,5 +1,7 @@
 package com.trydent.files.core.vfs
 
+import com.trydent.files.core.storage.RootTrash
+import com.trydent.files.core.storage.SystemTrash
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -9,7 +11,15 @@ import java.io.InputStream
 import java.io.OutputStream
 
 /** Device storage as the app sees it (needs "All files access" for anything outside app dirs). */
-class LocalFileSystem : FileSystem {
+class LocalFileSystem(
+    private val trash: SystemTrash? = null,
+    /** The "Use the trash" setting. */
+    private val trashEnabled: () -> Boolean = { false },
+    /** For what Android's trash can't take (Android/data, obb): the root trash, when root works. */
+    private val rootTrash: RootTrash? = null,
+    /** "Use the trash" and its "Root trash" sub-option. */
+    private val rootTrashEnabled: () -> Boolean = { false },
+) : FileSystem {
     override val id = ID
     override val label = "This device"
     override val capabilities = setOf(Capability.Posix, Capability.Thumbnails, Capability.LocalPaths)
@@ -35,6 +45,22 @@ class LocalFileSystem : FileSystem {
     }
 
     override suspend fun delete(path: String) = io { Posix.deleteTree(path) }
+
+    private fun androidTrashes(path: String) = trash != null && trashEnabled() && trash.canTrash(path)
+
+    override fun trashesToRoot(path: String) =
+        !androidTrashes(path) && rootTrash != null && rootTrashEnabled() && rootTrash.canTrash(path)
+
+    override fun deletesToTrash(path: String) = androidTrashes(path) || trashesToRoot(path)
+
+    /** Android's trash first, the root trash second; a failure in either is thrown, never turned into a permanent delete. */
+    override suspend fun trashOrDelete(path: String) {
+        when {
+            androidTrashes(path) -> trash!!.trash(path)
+            trashesToRoot(path) -> rootTrash!!.trash(path)
+            else -> delete(path)
+        }
+    }
 
     override suspend fun rename(path: String, newName: String): String = io {
         val f = File(path)

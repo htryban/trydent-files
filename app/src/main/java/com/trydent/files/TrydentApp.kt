@@ -80,8 +80,13 @@ class AppContainer(val context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val settings = SettingsRepository(context, scope)
     val root = RootManager(context)
-    val localFs = LocalFileSystem()
-    val rootFs = RootFileSystem(root)
+    /** Android's own trash for files on this device. */
+    val trash = com.trydent.files.core.storage.SystemTrash(context)
+    /** The trash for files only root can reach, kept in /data/trydent-trash. */
+    val rootTrash = com.trydent.files.core.storage.RootTrash(root)
+    private fun rootTrashOn() = settings.settings.value.let { it.useTrash && it.rootTrash }
+    val localFs = LocalFileSystem(trash, { settings.settings.value.useTrash }, rootTrash, ::rootTrashOn)
+    val rootFs = RootFileSystem(root, rootTrash, ::rootTrashOn)
     /** Files other apps open in the viewers (see ViewerActivity). */
     val contentFs = com.trydent.files.core.vfs.ContentFileSystem(context)
     val fileSystems = FileSystems(localFs, rootFs, contentFs)
@@ -102,6 +107,8 @@ class AppContainer(val context: Context) {
     val ops = OperationsManager(fileSystems, scope, context,
         exportEnabled = { settings.settings.value.copyForOtherApps },
         quietEnabled = { settings.settings.value.quietCopy },
+        trash = trash,
+        rootTrash = rootTrash,
     )
     val rootAccess = RootAccess(context, root, settings, ops, scope)
     val modules = ModulesRepository(context, root)
@@ -157,6 +164,7 @@ class AppContainer(val context: Context) {
         scope.launch {
             root.state.map { it is RootState.Granted }.distinctUntilChanged().collect { granted ->
                 if (granted) launch { modules.refresh() }
+                if (granted) launch(Dispatchers.IO) { runCatching { rootTrash.sweep() } }
                 rootAccess.refreshManager()
             }
         }
@@ -211,6 +219,7 @@ class TrydentApp : Application(), SingletonImageLoader.Factory {
         com.trydent.files.core.net.NetRoutes.init(this)
         container = AppContainer(this)
         container.updater.start()
+        container.scope.launch(Dispatchers.IO) { runCatching { container.trash.sweep() } }
         FileOpener.cleanCache(this)
         container.scope.launch {
             // Reconnect silently if root was granted before; otherwise only look around.

@@ -224,7 +224,14 @@ class CategoryRepository(
     private fun selection(source: CategorySource, showHidden: Boolean): Pair<String, Array<String>>? = when (source) {
         is CategorySource.Folders -> inFolders(source.folders, showHidden)
         is CategorySource.Builtin -> builtin(source.category, showHidden)?.let(::withoutExcluded)
-    }
+    }?.let(::withoutTrash)
+
+    /**
+     * Android's own trashed rows are already left out, but what's inside a trashed folder isn't marked trashed
+     * (and extension or mime matches would still find it): leave out anything with a `.trashed-` path segment.
+     */
+    private fun withoutTrash(sel: Pair<String, Array<String>>): Pair<String, Array<String>> =
+        "(${sel.first}) AND $dataCol NOT LIKE ?" to (sel.second + "%/.trashed-%")
 
     private fun builtin(category: Category, showHidden: Boolean): Pair<String, Array<String>>? = when (category) {
         Category.Images -> "$mediaType=?" to arrayOf(image)
@@ -418,6 +425,7 @@ class CategoryRepository(
                 }
                 for (k in kids) {
                     if (!showHidden && k.isHidden) continue
+                    if (k.path == RootTrash.DIR) continue
                     when {
                         k.isDirectory -> if (!k.isSymlink) stack.add(k.path)
                         else -> out.putIfAbsent(k.location, k)

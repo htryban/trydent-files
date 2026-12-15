@@ -391,6 +391,8 @@ class SearchEngine(
         val base = if (dir.endsWith('/')) dir else "$dir/"
         val out = ArrayList<FileItem>(names.size)
         for (n in names) {
+            // Android's trash (renamed `.trashed-…` files and folders) isn't part of the files.
+            if (n.startsWith(".trashed-")) continue
             val st = try { Os.lstat(base + n) } catch (_: ErrnoException) { continue }
             val link = OsConstants.S_ISLNK(st.st_mode)
             out += FileItem(
@@ -410,6 +412,6 @@ class SearchEngine(
         const val LIMIT = 500
         private const val RESTAT = 120
         private const val LIVE_CAP = 5000
-        private val SKIP = setOf("/proc", "/sys", "/dev")
+        private val SKIP = setOf("/proc", "/sys", "/dev", com.trydent.files.core.storage.RootTrash.DIR)
     }
 }

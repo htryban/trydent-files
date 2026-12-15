@@ -1,5 +1,6 @@
 package com.trydent.files
 
+import kotlinx.coroutines.launch
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
@@ -142,6 +143,33 @@ class MainActivity : ComponentActivity() {
             else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         intent.getStringExtra("debug_route")?.let { DebugBridge.send(it) }
+        // "--es debug_trash /sdcard/x.jpg" / "--es debug_restore x.jpg": try Android's trash without its dialog (logcat SystemTrash).
+        intent.getStringExtra("debug_trash")?.let { path ->
+            val t = TrydentApp.instance.container.trash
+            kotlinx.coroutines.GlobalScope.launch {
+                runCatching { t.trash(path) }.onFailure { android.util.Log.w("SystemTrash", "probe trash failed", it) }
+                android.util.Log.i("SystemTrash", "probe list: " + runCatching { t.list().joinToString { it.name + "@" + it.expiresAt } }.getOrElse { it.toString() })
+            }
+        }
+        intent.getStringExtra("debug_root_trash")?.let { path ->
+            val t = TrydentApp.instance.container.rootTrash
+            kotlinx.coroutines.GlobalScope.launch {
+                runCatching { t.trash(path) }.onFailure { android.util.Log.w("RootTrash", "probe trash $path failed", it) }
+                android.util.Log.i("RootTrash", "probe list: " + runCatching { t.list().joinToString { it.path } }.getOrElse { it.toString() })
+            }
+        }
+        intent.getStringExtra("debug_trash_delete")?.let { name ->
+            val t = TrydentApp.instance.container.trash
+            kotlinx.coroutines.GlobalScope.launch {
+                runCatching { t.deleteForever(t.list().filter { it.name == name }) }.onFailure { android.util.Log.w("SystemTrash", "probe delete failed", it) }
+            }
+        }
+        intent.getStringExtra("debug_restore")?.let { name ->
+            val t = TrydentApp.instance.container.trash
+            kotlinx.coroutines.GlobalScope.launch {
+                runCatching { t.restore(t.list().filter { it.name == name }) }.onFailure { android.util.Log.w("SystemTrash", "probe restore failed", it) }
+            }
+        }
         // Try wide layouts on a folded phone: "landscape" / "unset".
         intent.getStringExtra("debug_orientation")?.let {
             requestedOrientation = if (it == "landscape") android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE

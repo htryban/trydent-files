@@ -3,13 +3,19 @@ package com.trydent.files.core.vfs
 import com.topjohnwu.superuser.Shell
 import com.topjohnwu.superuser.nio.FileSystemManager
 import com.trydent.files.core.root.RootManager
+import com.trydent.files.core.storage.RootTrash
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.channels.Channels
 
 /** The whole device, as root, through the root process. */
-class RootFileSystem(private val root: RootManager) : FileSystem {
+class RootFileSystem(
+    private val root: RootManager,
+    private val rootTrash: RootTrash? = null,
+    /** "Use the trash" and its "Root trash" sub-option. */
+    private val rootTrashEnabled: () -> Boolean = { false },
+) : FileSystem {
     override val id = ID
     override val label = "Root"
     override val capabilities = setOf(Capability.Posix, Capability.Chmod, Capability.Chown, Capability.SELinux)
@@ -24,6 +30,14 @@ class RootFileSystem(private val root: RootManager) : FileSystem {
     override suspend fun mkdir(path: String) = io { root.fs().mkdir(path) }
     override suspend fun createFile(path: String) = io { root.fs().createFile(path) }
     override suspend fun delete(path: String) = io { root.fs().delete(path) }
+
+    override fun trashesToRoot(path: String) = rootTrash != null && rootTrashEnabled() && rootTrash.canTrash(path)
+    override fun deletesToTrash(path: String) = trashesToRoot(path)
+
+    /** To the root trash when the path qualifies; a failure there is thrown, never turned into a permanent delete. */
+    override suspend fun trashOrDelete(path: String) {
+        if (trashesToRoot(path)) rootTrash!!.trash(path) else delete(path)
+    }
 
     override suspend fun rename(path: String, newName: String): String = io {
         val dst = (File(path).parent ?: "/").trimEnd('/') + "/" + newName

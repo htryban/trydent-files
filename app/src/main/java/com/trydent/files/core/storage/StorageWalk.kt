@@ -24,7 +24,7 @@ object StorageWalk {
         for (vol in volumes ?: setOf("external")) {
             runCatching {
                 context.contentResolver.query(MediaStore.Files.getContentUri(vol), arrayOf(data), sel, args, null)?.use { cur ->
-                    while (cur.moveToNext()) cur.getString(0)?.let(out::add)
+                    while (cur.moveToNext()) cur.getString(0)?.takeIf { !SystemTrash.inTrash(it) }?.let(out::add)
                 }
             }
         }
@@ -64,6 +64,8 @@ object StorageWalk {
                 for (k in kids) {
                     visited++
                     if (k.isDirectory) {
+                        // A trashed folder and everything in it is in Android's trash.
+                        if (isTrashed(k.name)) continue
                         if (depth < maxDepth && k.path !in skip && !java.nio.file.Files.isSymbolicLink(k.toPath())) {
                             stack.addLast(k to depth + 1)
                         }

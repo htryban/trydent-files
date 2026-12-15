@@ -293,23 +293,11 @@ private fun PhotoViewer(
     }
 
     deleting?.let { item ->
-        val trash = c.fileSystems.find(item.location.fsId)?.deleteGoesToTrash == true
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            icon = { Icon(Icons.Rounded.Delete, null) },
-            title = { Text(if (trash) "Move “${item.name}” to trash?" else "Delete “${item.name}”?") },
-            text = {
-                Text(if (trash) "It goes to the Google Drive trash, where it stays for 30 days." else "This can't be undone.")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleting = null
-                    // The next picture slides into its place; an empty list closes the viewer.
-                    if (c.ops.delete(listOf(item))) items.remove(item)
-                }) { Text(if (trash) "Move to trash" else "Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
-        )
+        com.trydent.files.ui.browser.DeleteConfirmDialog(listOf(item), onDismiss = { deleting = null }) {
+            deleting = null
+            // The next picture slides into its place; an empty list closes the viewer.
+            if (c.ops.delete(listOf(item))) items.remove(item)
+        }
     }
 }
 

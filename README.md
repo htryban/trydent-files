@@ -12,6 +12,10 @@ today. Dropbox and OneDrive are built but not yet tested against real accounts.
   and file properties (with permissions when browsing as root).
 - **Categories:** images, videos, audio, documents, downloads and apps (APKs), from MediaStore.
   **Recents** (files added in the last week) is a button on Home and an optional category.
+- **Trash:** deleted files on the phone go to Android's own trash for 30 days, the same one
+  Google Files and Photos use, with Undo right after deleting. With root, app data, Android/data
+  and other files on /data go to a separate trash in /data/trydent-trash. Home › Tools › Trash
+  restores or deletes them for good. Settings › Browsing can turn either off.
 - **Open with:** other apps can open videos, photos, audio, PDFs and text files in Trydent's
   built-in viewers ("Trydent Player", "Trydent Photos" and so on in Android's chooser).
 - **Copy to other apps:** copied files can also be pasted in other apps, like Messages

@@ -112,6 +112,12 @@ class ViewerActivity : ComponentActivity() {
         val toast = remember { DoneToastState() }
         LaunchedEffect(Unit) { c.ops.messages.collect { snackbar.showSnackbar(it) } }
         LaunchedEffect(Unit) { c.ops.done.collect { toast.show(it) } }
+        LaunchedEffect(Unit) {
+            c.ops.undo.collect { offer ->
+                snackbar.currentSnackbarData?.dismiss()
+                if (snackbar.showSnackbar(offer.text, offer.label, withDismissAction = true) == androidx.compose.material3.SnackbarResult.ActionPerformed) offer.run()
+            }
+        }
 
         val nav = doc
         val openNow = c.viewer.session != null || c.video.active || c.audio.expanded || (nav != null && nav.panes[0].size > 1)
