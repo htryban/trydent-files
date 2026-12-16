@@ -120,6 +120,22 @@ import com.trydent.files.ui.components.EmptyState
 import com.trydent.files.ui.components.TipIconButton
 import com.trydent.files.ui.components.IconTile
 import com.trydent.files.ui.components.SortChip
+import com.trydent.files.ui.components.DayHeader
+import com.trydent.files.ui.components.DayPickerDialog
+import com.trydent.files.ui.components.dateOf
+import com.trydent.files.ui.components.dayOf
+import com.trydent.files.ui.components.groupByDay
+import com.trydent.files.ui.browser.SelectionMenu
+import com.trydent.files.ui.browser.shareItems
+import com.trydent.files.core.storage.Category
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FileCopy
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import com.trydent.files.ui.components.primaryTone
 import com.trydent.files.ui.components.FastScrollbar
 import com.trydent.files.ui.components.rememberFastScrollTarget
@@ -138,6 +154,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.update
+import android.system.Os
+import com.trydent.files.core.settings.SortBy
 
 data class SearchUi(
     val query: String = "",
@@ -163,14 +184,20 @@ class SearchViewModel(private val c: AppContainer, val origin: SearchOrigin) : V
     private val result = MutableStateFlow(SearchResult())
     private val pending = MutableStateFlow(false)
     private val pathLookup = MutableStateFlow<PathLookup?>(null)
+    /** Selected hits, by location. */
+    val selection = MutableStateFlow<Set<String>>(emptySet())
+    /** When each local or root hit arrived (ctime), looked up only while sorting by Date added: the index doesn't hold it. */
+    private val addedAt = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val pathSearch = PathSearch(c.fileSystems, { c.network.connections.value }, c.storage.primaryPath, { c.root.isGranted })
 
     private val exclusions = c.settings.settings.map { it.searchExcluded }.distinctUntilChanged()
 
     val state: StateFlow<SearchUi> = combine(
         combine(query, scope, type, sort, ::Quad),
-        result, pending, exclusions, pathLookup,
-    ) { (q, sc, t, so), r, p, ex, pl ->
+        combine(result, addedAt, ::Pair), pending, exclusions, pathLookup,
+    ) { (q, sc, t, so), (res, added), p, ex, pl ->
+        var r = res
+        if (so?.by == SortBy.Added) r = r.copy(hits = r.hits.map { h -> added[h.item.path]?.let { h.copy(item = h.item.copy(addedAt = it)) } ?: h })
         val sorted = if (so == null) r else r.copy(hits = sortHits(r.hits, so))
         val excluded = SearchExclusions.relevant(SearchExclusions.applying(ex, sc, origin.folder), sc, origin.folder)
         SearchUi(q, sc, t, so, sorted, busy = p || r.running, excluded = excluded,
@@ -205,6 +232,33 @@ class SearchViewModel(private val c: AppContainer, val origin: SearchOrigin) : V
         }
     }
 
+    init {
+        viewModelScope.launch {
+            combine(result, sort) { r, so -> r.takeIf { so?.by == SortBy.Added } }.collectLatest { r ->
+                if (r == null) return@collectLatest
+                val known = addedAt.value
+                val todo = r.hits.map { it.item }.filter { it.addedAt == null && it.path !in known && it.location.fsId in STATTABLE }
+                if (todo.isEmpty()) return@collectLatest
+                // lstat is cheap, but there can be thousands of hits: off the main thread, kept for the next sort.
+                val found = withContext(Dispatchers.IO) {
+                    todo.mapNotNull { i -> runCatching { i.path to Os.lstat(i.path).st_ctime * 1000L }.getOrNull() }
+                }
+                addedAt.value = addedAt.value + found
+            }
+        }
+    }
+
+    fun toggle(hit: SearchHit) = toggle(listOf(hit))
+    /** Selects [hits], or deselects them when they all are selected already. */
+    fun toggle(hits: List<SearchHit>) = selection.update { sel ->
+        val keys = hits.map { it.item.location.toString() }
+        if (keys.all { it in sel }) sel - keys.toSet() else sel + keys
+    }
+    fun select(hits: List<SearchHit>) = selection.update { it + hits.map { h -> h.item.location.toString() } }
+    fun selectAll() { selection.value = state.value.result.hits.mapTo(HashSet()) { it.item.location.toString() } }
+    fun clearSelection() { selection.value = emptySet() }
+    fun selectedHits(): List<SearchHit> = state.value.result.hits.filter { it.item.location.toString() in selection.value }
+
     fun setQuery(q: String) {
         if (q.trim() != query.value.trim()) pending.value = q.isNotBlank()
         query.value = q
@@ -212,6 +266,10 @@ class SearchViewModel(private val c: AppContainer, val origin: SearchOrigin) : V
     fun setScope(s: SearchScope) { if (s != scope.value) { pending.value = query.value.isNotBlank(); scope.value = s } }
     fun setType(t: TypeFilter?) { pending.value = query.value.isNotBlank(); type.value = t }
     fun setSort(s: SortSpec?) { sort.value = s }
+
+    private companion object {
+        val STATTABLE = setOf(LocalFileSystem.ID, RootFileSystem.ID)
+    }
 
     private fun sortHits(hits: List<SearchHit>, spec: SortSpec): List<SearchHit> {
         val order = sortFiles(hits.map { it.item }, spec, foldersFirst = false).withIndex().associate { it.value.path to it.index }
@@ -237,6 +295,19 @@ fun SearchScreen(origin: SearchOrigin) {
     var autoFocused by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     val actions = rememberFileActionsState()
     val primary = c.storage.primaryPath
+    val selection by vm.selection.collectAsStateWithLifecycle()
+    val selecting = selection.isNotEmpty()
+    // Hits that went away (deleted, moved) leave the selection.
+    LaunchedEffect(ui.result.hits) {
+        if (selection.isNotEmpty()) {
+            val here = ui.result.hits.mapTo(HashSet()) { it.item.location.toString() }
+            if (!here.containsAll(selection) && !ui.busy) vm.selection.value = selection.filterTo(HashSet()) { it in here }
+        }
+    }
+    BackHandler(enabled = selecting) { vm.clearSelection() }
+    val dateOf = remember(ui.sort) { ui.sort.dateOf() }
+    var pickingDay by remember { mutableStateOf(false) }
+    var scrollDay by remember { mutableStateOf<java.time.LocalDate?>(null) }
     // Settings › Search: exclusions and which locations are indexed.
     fun openSearchSettings() { keyboard?.hide(); nav.openSettings("search") }
 
@@ -256,7 +327,25 @@ fun SearchScreen(origin: SearchOrigin) {
 
     Scaffold(
         topBar = {
-            Column(Modifier.statusBarsPadding().padding(start = 8.dp, end = 12.dp, top = 8.dp)) {
+            if (selecting) TopAppBar(
+                navigationIcon = { TipIconButton(Icons.Rounded.Close, "Clear selection", onClick = vm::clearSelection) },
+                title = { Text("${selection.size} selected") },
+                actions = {
+                    TipIconButton(Icons.Rounded.FileCopy, "Copy", onClick = { c.ops.copy(vm.selectedHits().map { it.item }); vm.clearSelection() })
+                    TipIconButton(Icons.Rounded.ContentCut, "Cut", onClick = { c.ops.cut(vm.selectedHits().map { it.item }); vm.clearSelection() })
+                    TipIconButton(Icons.Rounded.Share, "Share", onClick = {
+                        val items = vm.selectedHits().map { it.item }; scope.launch { shareItems(context, c, items) }
+                    })
+                    TipIconButton(Icons.Rounded.Delete, "Delete", onClick = { actions.delete = vm.selectedHits().map { it.item }; vm.clearSelection() })
+                    SelectionMenu(
+                        selected = { vm.selectedHits().map { it.item } }, actions = actions, groupName = typed.trim(), destination = null,
+                        downloads = remember { Category.Downloads.folder() }, shownFolder = null,
+                        onSelectAll = vm::selectAll, onClear = vm::clearSelection,
+                        onActions = { actions.sheet = it },
+                    )
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+            ) else Column(Modifier.statusBarsPadding().padding(start = 8.dp, end = 12.dp, top = 8.dp)) {
                 TextField(
                     value = field,
                     onValueChange = { field = it; vm.setQuery(it.text) },
@@ -309,7 +398,7 @@ fun SearchScreen(origin: SearchOrigin) {
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()).imePadding()) {
             val q = typed.isNotBlank()
-            if (q && !pathMode) StatusRow(ui, origin, primary, onSort = vm::setSort)
+            if (q && !pathMode) StatusRow(ui, origin, primary, onSort = vm::setSort, onPickDay = if (dateOf != null) ({ pickingDay = true }) else null)
             Box(Modifier.fillMaxWidth().height(4.dp)) {
                 if (ui.busy && q) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
             }
@@ -317,12 +406,41 @@ fun SearchScreen(origin: SearchOrigin) {
                 (ui.scope != SearchScope.Folder || !q) && !pathMode
             val building = indexStatus as? IndexStatus.Building
             val listState = rememberLazyListState()
+            // A new order starts at the top (the list would otherwise stay anchored to the item it was on).
+            LaunchedEffect(ui.sort) { listState.scrollToItem(0) }
             // The fast scroller's bubble: what the results are sorted on (Relevance has no order to name).
             val hitsByKey = remember(ui.result.hits) {
                 ui.result.hits.associateBy { (if (it.similar) "s:" else "h:") + it.item.location }
             }
             val sortLabel = remember(ui.sort) { ui.sort?.let(::sortScrollLabel) }
             val bottomPad = pad.calculateBottomPadding() + 24.dp
+            val strictHits = remember(ui.result.hits) { ui.result.hits.filterNot { it.similar } }
+            val similarHits = remember(ui.result.hits) { ui.result.hits.filter { it.similar } }
+            val hitDate: ((SearchHit) -> Long)? = remember(dateOf) { dateOf?.let { d -> { h: SearchHit -> d(h.item) } } }
+            val strictGroups = remember(strictHits, hitDate) { hitDate?.let { groupByDay(strictHits, it) } }
+            val similarGroups = remember(similarHits, hitDate) { hitDate?.let { groupByDay(similarHits, it) } }
+            val dayHits = remember(strictHits, similarHits, hitDate) {
+                if (hitDate == null) emptyMap() else (strictHits + similarHits).groupBy { dayOf(hitDate(it)) }
+            }
+            // Where a day's header sits in the lazy list: after the notices above the hits.
+            val leading = listOf(
+                showPrompt, building != null && building.first, ui.excluded.isNotEmpty(),
+                ui.result.hits.isEmpty() && !ui.busy, ui.scope == SearchScope.Everywhere,
+            ).count { it }
+            LaunchedEffect(scrollDay, strictGroups) {
+                val day = scrollDay ?: return@LaunchedEffect
+                scrollDay = null
+                var at = leading
+                val strictAt = strictGroups?.let { gs ->
+                    var i = at
+                    gs.firstNotNullOfOrNull { g -> if (g.day == day) i else { i += 1 + g.items.size; null } }
+                }
+                if (strictAt != null) { listState.scrollToItem(strictAt); return@LaunchedEffect }
+                at += (strictGroups?.sumOf { 1 + it.items.size } ?: 0) + 1 // "Similar names"
+                var i = at
+                similarGroups?.firstNotNullOfOrNull { g -> if (g.day == day) i else { i += 1 + g.items.size; null } }
+                    ?.let { listState.scrollToItem(it) }
+            }
             Box(Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
@@ -384,17 +502,34 @@ fun SearchScreen(origin: SearchOrigin) {
                         }
                         val strict = r.hits.filterNot { it.similar }
                         val similar = r.hits.filter { it.similar }
-                        items(strict, key = { "h:" + it.item.location }) { hit ->
+                        val sortBy = ui.sort?.by
+                        val hitRow: @Composable (SearchHit) -> Unit = { hit ->
                             HitRow(
                                 hit, primary,
+                                selected = hit.item.location.toString() in selection,
+                                selecting = selecting,
+                                sortBy = sortBy,
                                 onOpen = {
-                                    commit()
-                                    if (hit.item.isDirectory) nav.browse(hit.item.location)
-                                    else scope.launch { openItem(context, c, hit.item, siblings = (strict + similar).map { it.item }, nav = nav) }
+                                    if (selecting) vm.toggle(hit) else {
+                                        commit()
+                                        if (hit.item.isDirectory) nav.browse(hit.item.location)
+                                        else scope.launch { openItem(context, c, hit.item, siblings = (strict + similar).map { it.item }, nav = nav) }
+                                    }
                                 },
                                 onShowInFolder = { commit(); nav.reveal(hit.item.location) },
-                                onLongPress = { actions.sheet = hit.item },
+                                onLongPress = { vm.toggle(hit) },
                             )
+                        }
+                        // Sorted on a date: a header (with a select box) above each day's run.
+                        val dayHeader: @Composable (java.time.LocalDate) -> Unit = { day ->
+                            val ofDay = dayHits.getOrDefault(day, emptyList())
+                            DayHeader(day, ofDay.size, selected = ofDay.isNotEmpty() && ofDay.all { it.item.location.toString() in selection },
+                                onToggle = { vm.toggle(ofDay) })
+                        }
+                        if (strictGroups == null) items(strict, key = { "h:" + it.item.location }) { hitRow(it) }
+                        else strictGroups.forEachIndexed { gi, g ->
+                            item(key = "dh:$gi:${g.day}") { dayHeader(g.day) }
+                            items(g.items, key = { "h:" + it.item.location }) { hitRow(it) }
                         }
                         if (similar.isNotEmpty()) {
                             item(key = "similar-h") {
@@ -405,17 +540,10 @@ fun SearchScreen(origin: SearchOrigin) {
                                     modifier = Modifier.padding(start = 24.dp, top = 16.dp, bottom = 4.dp),
                                 )
                             }
-                            items(similar, key = { "s:" + it.item.location }) { hit ->
-                                HitRow(
-                                    hit, primary,
-                                    onOpen = {
-                                        commit()
-                                        if (hit.item.isDirectory) nav.browse(hit.item.location)
-                                        else scope.launch { openItem(context, c, hit.item, siblings = (strict + similar).map { it.item }, nav = nav) }
-                                    },
-                                    onShowInFolder = { commit(); nav.reveal(hit.item.location) },
-                                    onLongPress = { actions.sheet = hit.item },
-                                )
+                            if (similarGroups == null) items(similar, key = { "s:" + it.item.location }) { hitRow(it) }
+                            else similarGroups.forEachIndexed { gi, g ->
+                                item(key = "sdh:$gi:${g.day}") { dayHeader(g.day) }
+                                items(g.items, key = { "s:" + it.item.location }) { hitRow(it) }
                             }
                         }
                     }
@@ -430,6 +558,15 @@ fun SearchScreen(origin: SearchOrigin) {
             }
         }
     }
+    if (pickingDay && dateOf != null) DayPickerDialog(
+        days = remember(ui.result.hits, dateOf) { ui.result.hits.mapTo(HashSet()) { dayOf(dateOf(it.item)) } },
+        onDismiss = { pickingDay = false },
+        onPick = { day ->
+            pickingDay = false
+            vm.select(ui.result.hits.filter { dayOf(dateOf(it.item)) == day })
+            scrollDay = day
+        },
+    )
     FileActionsHost(actions, onChanged = { vm.setQuery(vm.query.value) }, shownFolder = null)
 }
 
@@ -578,7 +715,7 @@ private fun TypeChips(type: TypeFilter?, onType: (TypeFilter?) -> Unit) {
 }
 
 @Composable
-private fun StatusRow(ui: SearchUi, origin: SearchOrigin, primary: String, onSort: (SortSpec?) -> Unit) {
+private fun StatusRow(ui: SearchUi, origin: SearchOrigin, primary: String, onSort: (SortSpec?) -> Unit, onPickDay: (() -> Unit)?) {
     val r = ui.result
     Row(
         Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 4.dp),
@@ -611,13 +748,17 @@ private fun StatusRow(ui: SearchUi, origin: SearchOrigin, primary: String, onSor
             modifier = Modifier.weight(1f),
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
+        if (onPickDay != null) TipIconButton(Icons.Rounded.CalendarMonth, "Pick a day", onClick = onPickDay)
         SortChip(spec = ui.sort, onSelect = onSort, allowRelevance = true)
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HitRow(hit: SearchHit, primary: String, onOpen: () -> Unit, onShowInFolder: () -> Unit, onLongPress: () -> Unit) {
+private fun HitRow(
+    hit: SearchHit, primary: String, onOpen: () -> Unit, onShowInFolder: () -> Unit, onLongPress: () -> Unit,
+    selected: Boolean = false, selecting: Boolean = false, sortBy: SortBy? = null,
+) {
     val c = LocalAppContainer.current
     val item = hit.item
     Row(
@@ -625,11 +766,12 @@ private fun HitRow(hit: SearchHit, primary: String, onOpen: () -> Unit, onShowIn
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 1.dp)
             .clip(RoundedCornerShape(20.dp))
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
             .combinedClickable(onClick = onOpen, onLongClick = onLongPress)
             .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FileThumb(item, runCatching { c.fileSystems[item.location] }.getOrNull(), size = 44.dp)
+        FileThumb(item, runCatching { c.fileSystems[item.location] }.getOrNull(), size = 44.dp, selected = selected)
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -649,7 +791,8 @@ private fun HitRow(hit: SearchHit, primary: String, onOpen: () -> Unit, onShowIn
             )
             val meta = buildString {
                 if (!item.isDirectory) append(Format.size(item.size))
-                val d = Format.date(item.lastModified)
+                // Sorted by Date added, the date shown is the one the order follows.
+                val d = Format.date(if (sortBy == SortBy.Added) item.addedAt ?: item.lastModified else item.lastModified)
                 if (d.isNotEmpty()) { if (isNotEmpty()) append("  ·  "); append(d) }
             }
             if (meta.isNotEmpty()) Text(
@@ -658,7 +801,8 @@ private fun HitRow(hit: SearchHit, primary: String, onOpen: () -> Unit, onShowIn
                 color = MaterialTheme.colorScheme.outline,
             )
         }
-        TipIconButton(Icons.Rounded.FolderOpen, "Show in folder", onClick = onShowInFolder, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!selecting) TipIconButton(Icons.Rounded.FolderOpen, "Show in folder", onClick = onShowInFolder, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        else Spacer(Modifier.width(12.dp))
     }
 }
 

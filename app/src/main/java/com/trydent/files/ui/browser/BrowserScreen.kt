@@ -133,6 +133,10 @@ import com.trydent.files.ui.components.TipIconButton
 import com.trydent.files.core.search.SearchExclusions
 import com.trydent.files.ui.components.Pill
 import com.trydent.files.ui.components.SortChip
+import com.trydent.files.ui.components.DayPickerDialog
+import com.trydent.files.ui.components.dateOf
+import com.trydent.files.ui.components.dayOf
+import androidx.compose.material.icons.rounded.CalendarMonth
 import com.trydent.files.ui.components.sortFiles
 import com.trydent.files.ui.components.sortScrollLabel
 import com.trydent.files.ui.components.tone
@@ -262,6 +266,12 @@ class BrowserViewModel(private val c: AppContainer, val location: FsLocation) : 
         selection.value = if (item.path in it) it - item.path else it + item.path
     }
     fun selectAll() { selection.value = state.value.items.map { it.path }.toSet() }
+    /** Selects [items], or deselects them when they all are selected already. */
+    fun toggleAll(items: List<FileItem>) = selection.value.let { sel ->
+        val paths = items.map { it.path }
+        selection.value = if (paths.all { it in sel }) sel - paths.toSet() else sel + paths
+    }
+    fun select(items: List<FileItem>) { selection.value += items.map { it.path } }
     fun clearSelection() { selection.value = emptySet() }
     fun selected(): List<FileItem> = state.value.items.filter { it.path in selection.value }
 
@@ -344,6 +354,9 @@ fun BrowserScreen(location: FsLocation) {
         if (clipCardAt == location) { ClipCardAt.location = null; if (clip != null) clipOpen = true }
     }
     var menu by remember { mutableStateOf(false) }
+    var pickingDay by remember { mutableStateOf(false) }
+    var scrollDay by remember { mutableStateOf<java.time.LocalDate?>(null) }
+    val dateOf = remember(state.sort) { state.sort.dateOf() }
     val selecting = state.selection.isNotEmpty()
     val isRootFs = location.fsId == RootFileSystem.ID
     val category = rememberFolderCategory(location)
@@ -549,6 +562,7 @@ fun BrowserScreen(location: FsLocation) {
                         Spacer(Modifier.width(8.dp))
                         FlattenChip(it)
                     }
+                    if (dateOf != null && !state.loading) TipIconButton(Icons.Rounded.CalendarMonth, "Pick a day", onClick = { pickingDay = true })
                     Spacer(Modifier.weight(1f))
                     if (covering != null) {
                         Icon(
@@ -629,6 +643,11 @@ fun BrowserScreen(location: FsLocation) {
                             revealAlso = nav.revealAlsoIn(location),
                             onRevealed = nav::clearReveal,
                             scrollLabel = remember(state.sort) { sortScrollLabel(state.sort) },
+                            dateOf = dateOf,
+                            sortBy = state.sort.by,
+                            onToggleDay = vm::toggleAll,
+                            scrollToDay = scrollDay,
+                            onScrolledToDay = { scrollDay = null },
                             excluded = excludedHere,
                             drag = if (nav.dual || multiWindow) FileDragSource(
                                 enabled = true,
@@ -651,6 +670,15 @@ fun BrowserScreen(location: FsLocation) {
     if (nav.revealIn(location) != null && !state.loading && (state.error != null || state.items.isEmpty())) {
         LaunchedEffect(Unit) { nav.clearReveal() }
     }
+    if (pickingDay && dateOf != null) DayPickerDialog(
+        days = remember(state.items, dateOf) { state.items.mapTo(HashSet()) { dayOf(dateOf(it)) } },
+        onDismiss = { pickingDay = false },
+        onPick = { day ->
+            pickingDay = false
+            vm.select(state.items.filter { dayOf(dateOf(it)) == day })
+            scrollDay = day
+        },
+    )
     FileActionsHost(actions, onChanged = { vm.load(quiet = true) }, shownFolder = location.takeUnless { state.flat })
     FolderCategorySheets(category)
 

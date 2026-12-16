@@ -72,25 +72,32 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import com.trydent.files.core.settings.SortBy
 import com.trydent.files.core.vfs.Capability
 import com.trydent.files.core.vfs.FileItem
 import com.trydent.files.core.vfs.FileKind
 import com.trydent.files.core.vfs.FileSystem
 import com.trydent.files.core.vfs.Posix
 import com.trydent.files.core.util.Format
+import com.trydent.files.ui.components.DayHeader
+import com.trydent.files.ui.components.dayOf
+import com.trydent.files.ui.components.groupByDay
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import java.time.LocalDate
 import com.trydent.files.ui.components.IconTile
 import com.trydent.files.ui.components.icon
 import com.trydent.files.ui.components.tone
 import com.trydent.files.ui.theme.Tone
 import java.io.File
 
-fun FileItem.subtitle(): String = buildString {
+fun FileItem.subtitle(by: SortBy? = null): String = buildString {
     when {
         isSymlink && linkTarget != null -> append("→ ").append(linkTarget)
         isDirectory -> childCount?.let { append(Format.items(it)) }
         else -> append(Format.size(size))
     }
-    val d = Format.date(lastModified)
+    // Sorted by Date added, the date shown is the one the order follows.
+    val d = Format.date(if (by == SortBy.Added) addedAt ?: lastModified else lastModified)
     if (d.isNotEmpty()) {
         if (isNotEmpty()) append("  ·  ")
         append(d)
@@ -174,6 +181,8 @@ fun FileRow(
     onMore: () -> Unit,
     modifier: Modifier = Modifier,
     excluded: Boolean = false,
+    /** What the list is sorted on, for the date the row shows. */
+    sortBy: SortBy? = null,
     /** 0 to 1: how strongly the row is tinted (a revealed item fades from 1 to 0). */
     highlight: () -> Float = NoHighlight,
 ) {
@@ -199,7 +208,7 @@ fun FileRow(
                 overflow = TextOverflow.MiddleEllipsis,
                 color = if (item.isHidden) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
             )
-            Subtitle(item.subtitle(), excluded)
+            Subtitle(item.subtitle(sortBy), excluded)
             if (showPermissions) item.permissionLine()?.let {
                 Text(
                     it,
@@ -300,6 +309,9 @@ private fun BoxFill(content: @Composable (Dp) -> Unit) {
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) { content(maxWidth) }
 }
 
+/** One lazy row of a day-grouped list: a day's header, or one of its items. */
+private class Slot(val item: FileItem, val day: LocalDate, val header: Boolean)
+
 /** List or grid of files with selection handling. */
 @Composable
 fun FileCollection(
@@ -326,8 +338,23 @@ fun FileCollection(
     /** More paths to flash with [reveal] (the first is the one scrolled to). */
     revealAlso: List<String> = emptyList(),
     onRevealed: () -> Unit = {},
+    /** The date the list is sorted on, when it is a date sort: its days get headers (see [com.trydent.files.ui.components.dateOf]). */
+    dateOf: ((FileItem) -> Long)? = null,
+    sortBy: SortBy? = null,
+    /** Selects all of a day's items, or deselects them when they all are selected. */
+    onToggleDay: ((List<FileItem>) -> Unit)? = null,
+    /** A day to scroll to (its header); [onScrolledToDay] runs once it has. */
+    scrollToDay: LocalDate? = null,
+    onScrolledToDay: () -> Unit = {},
 ) {
     val selecting = selection.isNotEmpty()
+    // With day headers the lazy list has a header row before each day's run: lazy indexes are no longer item indexes.
+    val groups = remember(items, dateOf) { dateOf?.let { groupByDay(items, it) } }
+    val slots = remember(groups) {
+        groups?.flatMap { g -> listOf(Slot(g.items[0], g.day, header = true)) + g.items.map { Slot(it, g.day, header = false) } }
+    }
+    val itemsOfDay = remember(groups) { groups?.groupBy({ it.day }, { it.items })?.mapValues { it.value.flatten() } }
+    fun lazyIndexOf(path: String) = slots?.indexOfFirst { !it.header && it.item.path == path } ?: items.indexOfFirst { it.path == path }
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
     // New items sorting before the first one would stay above the top (the lazy layouts keep the old
@@ -348,7 +375,7 @@ fun FileCollection(
     val revealScope = rememberCoroutineScope()
     LaunchedEffect(reveal) {
         if (reveal == null) return@LaunchedEffect
-        val index = items.indexOfFirst { it.path == reveal }
+        val index = lazyIndexOf(reveal)
         val also = revealAlso.toSet()
         onRevealed()
         if (index < 0) return@LaunchedEffect
@@ -379,7 +406,19 @@ fun FileCollection(
             if (grid) gridState.scrollToItem(0) else listState.scrollToItem(0)
         }
     }
-    val label: ((Int) -> String?)? = scrollLabel?.let { l -> { i: Int -> items.getOrNull(i)?.let(l) } }
+    LaunchedEffect(scrollToDay) {
+        val day = scrollToDay ?: return@LaunchedEffect
+        val at = slots?.indexOfFirst { it.header && it.day == day } ?: -1
+        onScrolledToDay()
+        if (at >= 0) { if (grid) gridState.scrollToItem(at) else listState.scrollToItem(at) }
+    }
+    val label: ((Int) -> String?)? = scrollLabel?.let { l -> { i: Int -> (slots?.getOrNull(i)?.item ?: items.getOrNull(i))?.let(l) } }
+    @Composable
+    fun Header(g: com.trydent.files.ui.components.DayGroup<FileItem>, modifier: Modifier) {
+        val day = itemsOfDay?.get(g.day).orEmpty()
+        DayHeader(g.day, day.size, selected = day.isNotEmpty() && day.all { it.path in selection },
+            onToggle = { onToggleDay?.invoke(day) }, modifier = modifier)
+    }
     val scrollbar = Modifier.padding(
         top = contentPadding.calculateTopPadding() + 4.dp,
         bottom = contentPadding.calculateBottomPadding() + 4.dp,
@@ -397,7 +436,7 @@ fun FileCollection(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            items(items, key = { it.path }) { item ->
+            val cell: @Composable androidx.compose.foundation.lazy.grid.LazyGridItemScope.(FileItem) -> Unit = { item ->
                 val layer = rememberGraphicsLayer()
                 FileCell(
                     item, fs(item),
@@ -410,11 +449,16 @@ fun FileCollection(
                     highlight = if (item.path == flashPath || item.path in flashAlso) flash::value else NoHighlight,
                 )
             }
+            if (groups == null) items(items, key = { it.path }, itemContent = cell)
+            else groups.forEachIndexed { gi, g ->
+                item(key = "day:$gi:${g.day}", span = { GridItemSpan(maxLineSpan) }) { Header(g, Modifier.animateItem()) }
+                items(g.items, key = { it.path }, itemContent = cell)
+            }
         }
         FastScrollbar(rememberFastScrollTarget(gridState), scrollbar.align(Alignment.TopEnd), label)
     } else Box(modifier.fillMaxSize()) {
         LazyColumn(state = listState, contentPadding = contentPadding, modifier = Modifier.fillMaxSize()) {
-            items(items, key = { it.path }) { item ->
+            val row: @Composable androidx.compose.foundation.lazy.LazyItemScope.(FileItem) -> Unit = { item ->
                 val layer = rememberGraphicsLayer()
                 FileRow(
                     item, fs(item),
@@ -426,8 +470,14 @@ fun FileCollection(
                     onMore = { onMore(item) },
                     modifier = Modifier.animateItem().fileDragSource(drag, item, layer),
                     excluded = item.path in excluded,
+                    sortBy = sortBy,
                     highlight = if (item.path == flashPath || item.path in flashAlso) flash::value else NoHighlight,
                 )
+            }
+            if (groups == null) items(items, key = { it.path }, itemContent = row)
+            else groups.forEachIndexed { gi, g ->
+                item(key = "day:$gi:${g.day}") { Header(g, Modifier.animateItem()) }
+                items(g.items, key = { it.path }, itemContent = row)
             }
         }
         FastScrollbar(rememberFastScrollTarget(listState), scrollbar.align(Alignment.TopEnd), label)

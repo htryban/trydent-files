@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.DataUsage
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SortByAlpha
@@ -42,6 +43,7 @@ fun sortFiles(items: List<FileItem>, spec: SortSpec, foldersFirst: Boolean): Lis
     var cmp: Comparator<FileItem> = when (spec.by) {
         SortBy.Name -> byName
         SortBy.Date -> compareBy<FileItem> { it.lastModified }.then(byName)
+        SortBy.Added -> compareBy<FileItem> { it.addedAt ?: it.lastModified }.then(byName)
         SortBy.Size -> compareBy<FileItem> { if (it.isDirectory) (it.childCount ?: 0).toLong() else it.size }.then(byName)
         SortBy.Type -> compareBy<FileItem> { it.extension }.then(byName)
     }
@@ -65,6 +67,7 @@ fun sortScrollLabel(spec: SortSpec): (FileItem) -> String = when (spec.by) {
         }
     }
     SortBy.Date -> { item -> Format.dateHeading(item.lastModified) }
+    SortBy.Added -> { item -> Format.dateHeading(item.addedAt ?: item.lastModified) }
     SortBy.Size -> { item -> if (item.isDirectory) Format.items(item.childCount ?: 0) else Format.size(item.size) }
     SortBy.Type -> { item -> if (item.isDirectory) "Folder" else item.extension.uppercase().ifEmpty { "No type" } }
 }
@@ -73,6 +76,7 @@ private val SortBy.icon: ImageVector
     get() = when (this) {
         SortBy.Name -> Icons.Rounded.SortByAlpha
         SortBy.Date -> Icons.Rounded.Schedule
+        SortBy.Added -> Icons.Rounded.Download
         SortBy.Size -> Icons.Rounded.DataUsage
         SortBy.Type -> Icons.Rounded.Category
     }
@@ -127,8 +131,7 @@ fun SortChip(
                     leadingIcon = { Icon(by.icon, null) },
                     trailingIcon = { if (spec?.by == by) Icon(Icons.Rounded.Check, null) },
                     onClick = {
-                        // Dates and sizes read best biggest/newest first; names A to Z.
-                        val desc = if (spec?.by == by) spec.descending else by == SortBy.Date || by == SortBy.Size
+                                        val desc = if (spec?.by == by) spec.descending else by.descendingByDefault
                         onSelect(SortSpec(by, desc)); open = false
                     },
                 )

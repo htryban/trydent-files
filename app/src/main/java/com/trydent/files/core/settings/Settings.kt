@@ -34,8 +34,16 @@ enum class ThemeMode { System, Light, Dark }
 enum class SortBy(val label: String, val ascLabel: String, val descLabel: String) {
     Name("Name", "A to Z", "Z to A"),
     Date("Date modified", "Oldest first", "Newest first"),
+    /** When the file arrived here (POSIX ctime: a move, rename or download sets it), which mtime keeps from the old place. */
+    Added("Date added", "Oldest first", "Newest first"),
     Size("Size", "Smallest first", "Largest first"),
     Type("Type", "A to Z", "Z to A"),
+    ;
+
+    /** Dates and sizes read best newest/biggest first; names A to Z. */
+    val descendingByDefault: Boolean get() = this == Date || this == Added || this == Size
+    /** Sorted on a date: lists are grouped by day. */
+    val isDate: Boolean get() = this == Date || this == Added
 }
 
 /** A sort order: the default for every folder, or one remembered for a single folder. */

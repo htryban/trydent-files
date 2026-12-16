@@ -204,6 +204,7 @@ fun CustomCategoryScreen(id: String) {
                     onMore = { actions.sheet = it },
                     scrollResetKey = sort to flat,
                     scrollLabel = remember(sort) { sortScrollLabel(sort) },
+                    sortBy = sort.by,
                 ) }
             } }
         }

@@ -14,6 +14,7 @@ data class RawEntry(
     val gid: Int,
     val size: Long,
     val mtimeMs: Long,
+    val ctimeMs: Long,
     val linkTarget: String?,
     /** For symlinks: whether the target is a directory. For others: S_ISDIR(mode). */
     val isDir: Boolean,
@@ -23,7 +24,7 @@ data class RawEntry(
 
     fun writeTo(p: Parcel) {
         p.writeString(name); p.writeInt(mode); p.writeInt(uid); p.writeInt(gid)
-        p.writeLong(size); p.writeLong(mtimeMs); p.writeString(linkTarget)
+        p.writeLong(size); p.writeLong(mtimeMs); p.writeLong(ctimeMs); p.writeString(linkTarget)
         p.writeInt(if (isDir) 1 else 0); p.writeInt(childCount)
     }
 
@@ -32,6 +33,7 @@ data class RawEntry(
         isDirectory = isDir,
         size = size,
         lastModified = mtimeMs,
+        addedAt = ctimeMs,
         isSymlink = isLink,
         linkTarget = linkTarget,
         mode = mode,
@@ -43,7 +45,7 @@ data class RawEntry(
     companion object {
         fun readFrom(p: Parcel) = RawEntry(
             name = p.readString()!!, mode = p.readInt(), uid = p.readInt(), gid = p.readInt(),
-            size = p.readLong(), mtimeMs = p.readLong(), linkTarget = p.readString(),
+            size = p.readLong(), mtimeMs = p.readLong(), ctimeMs = p.readLong(), linkTarget = p.readString(),
             isDir = p.readInt() == 1, childCount = p.readInt(),
         )
     }
@@ -66,7 +68,7 @@ object Posix {
         }
         val count = if (isDir && countChildren) File(path).list()?.size ?: -1 else -1
         val name = if (path == "/") "/" else path.trimEnd('/').substringAfterLast('/')
-        return RawEntry(name, st.st_mode, st.st_uid, st.st_gid, st.st_size, st.st_mtime * 1000L, target, isDir, count)
+        return RawEntry(name, st.st_mode, st.st_uid, st.st_gid, st.st_size, st.st_mtime * 1000L, st.st_ctime * 1000L, target, isDir, count)
     }
 
     /** List a directory with lstat() data for every entry. */

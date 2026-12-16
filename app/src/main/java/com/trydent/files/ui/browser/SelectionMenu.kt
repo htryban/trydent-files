@@ -5,6 +5,9 @@ import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.FileCopy
+import com.trydent.files.ui.components.FolderPickerDialog
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Link
@@ -55,6 +58,8 @@ fun SelectionMenu(
     shownFolder: FsLocation?,
     onSelectAll: () -> Unit,
     onClear: () -> Unit,
+    /** Opens the action sheet of the one selected item (for lists where a row has no ⋮ of its own). */
+    onActions: ((FileItem) -> Unit)? = null,
 ) {
     val c = LocalAppContainer.current
     val context = LocalContext.current
@@ -62,6 +67,8 @@ fun SelectionMenu(
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     var compressing by remember { mutableStateOf<List<FileItem>?>(null) }
+    // Move to / Copy to: the items waiting for a folder (and whether they move).
+    var sending by remember { mutableStateOf<Pair<List<FileItem>, Boolean>?>(null) }
     val items = selected()
     val one = items.singleOrNull()
     // One folder holds them all, and it isn't the one on screen: the items can be shown there.
@@ -74,6 +81,16 @@ fun SelectionMenu(
                 text = { Text("Select all") },
                 leadingIcon = { Icon(Icons.Rounded.SelectAll, null) },
                 onClick = { open = false; onSelectAll() },
+            )
+            DropdownMenuItem(
+                text = { Text("Move to…") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null) },
+                onClick = { open = false; sending = selected() to true },
+            )
+            DropdownMenuItem(
+                text = { Text("Copy to…") },
+                leadingIcon = { Icon(Icons.Rounded.FileCopy, null) },
+                onClick = { open = false; sending = selected() to false },
             )
             DropdownMenuItem(
                 text = { Text("Compress to zip") },
@@ -119,6 +136,11 @@ fun SelectionMenu(
                     list.firstOrNull()?.let { nav.reveal(it.location, also = list.drop(1).map { i -> i.location }) }
                 },
             )
+            if (one != null && onActions != null) DropdownMenuItem(
+                text = { Text("All actions…") },
+                leadingIcon = { Icon(Icons.Rounded.MoreVert, null) },
+                onClick = { open = false; onActions(one); onClear() },
+            )
             if (one != null) {
                 DropdownMenuItem(
                     text = { Text("Rename") },
@@ -132,6 +154,21 @@ fun SelectionMenu(
                 )
             }
         }
+    }
+
+    // The same transfer a paste starts (conflicts, progress, undo), without going through the clipboard.
+    sending?.let { (list, move) ->
+        FolderPickerDialog(
+            initial = emptyList(),
+            single = true,
+            onDismiss = { sending = null },
+            onDone = { picks ->
+                sending = null
+                val to = picks.singleOrNull() ?: return@FolderPickerDialog
+                c.ops.transfer(list, to, move)
+                onClear()
+            },
+        )
     }
 
     compressing?.let { list ->

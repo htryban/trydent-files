@@ -1033,7 +1033,7 @@ private fun DefaultSortDialog(current: SortSpec, onDismiss: () -> Unit, onPick: 
                 SortBy.entries.forEach { b ->
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
-                            if (b != by) desc = b == SortBy.Date || b == SortBy.Size
+                            if (b != by) desc = b.descendingByDefault
                             by = b
                         }.padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,

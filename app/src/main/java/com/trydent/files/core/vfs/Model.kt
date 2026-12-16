@@ -30,6 +30,8 @@ data class FileItem(
     val isDirectory: Boolean,
     val size: Long,
     val lastModified: Long,
+    /** When the file arrived where it is (POSIX ctime, ms); null where the file system has no such thing. */
+    val addedAt: Long? = null,
     val isSymlink: Boolean = false,
     val linkTarget: String? = null,
     /** POSIX st_mode, when the file system exposes it. */

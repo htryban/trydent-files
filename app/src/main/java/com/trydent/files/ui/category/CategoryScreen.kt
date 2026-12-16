@@ -85,6 +85,10 @@ import com.trydent.files.ui.browser.SelectionMenu
 import com.trydent.files.ui.components.EmptyState
 import com.trydent.files.ui.components.TipIconButton
 import com.trydent.files.ui.components.SortChip
+import com.trydent.files.ui.components.DayPickerDialog
+import com.trydent.files.ui.components.dateOf
+import com.trydent.files.ui.components.dayOf
+import androidx.compose.material.icons.rounded.CalendarMonth
 import com.trydent.files.ui.components.sortFiles
 import com.trydent.files.ui.components.sortScrollLabel
 import kotlinx.coroutines.Job
@@ -149,6 +153,12 @@ class CategoryViewModel(private val c: AppContainer, private val source: Categor
     }
     fun clear() = state.update { it.copy(selection = emptySet()) }
     fun selectAll() = state.update { s -> s.copy(selection = s.selectable.map { it.path }.toSet()) }
+    /** Selects [items], or deselects them when they all are selected already. */
+    fun toggleAll(items: List<FileItem>) = state.update {
+        val paths = items.map { i -> i.path }
+        it.copy(selection = if (paths.all { p -> p in it.selection }) it.selection - paths.toSet() else it.selection + paths)
+    }
+    fun select(items: List<FileItem>) = state.update { it.copy(selection = it.selection + items.map { i -> i.path }) }
     fun selected() = state.value.selectable.filter { it.path in state.value.selection }
 }
 
@@ -253,6 +263,10 @@ private fun CategoryScreen(view: CategoryView) {
         }
     }
     val listItems = if (explorer) explorerItems else items
+    // Day headers go with the flat list (the folder-grouped views have their own sections).
+    val dateOf = remember(sort) { if (entries == null) sort.dateOf() else null }
+    var pickingDay by remember { mutableStateOf(false) }
+    var scrollDay by remember { mutableStateOf<java.time.LocalDate?>(null) }
     val files = if (explorer) explorerItems.filter { !it.isDirectory } else items
     val empty = when {
         explorer -> listing.isNullOrEmpty()
@@ -348,6 +362,7 @@ private fun CategoryScreen(view: CategoryView) {
                     defaultSpec = settings.defaultSort,
                     onReset = { c.folderSort.reset(sortKey) },
                 )
+                if (showSort && dateOf != null && !state.loading) TipIconButton(Icons.Rounded.CalendarMonth, "Pick a day", onClick = { pickingDay = true })
                 Spacer(Modifier.weight(1f))
                 // Logs apps keep in their own storage (root): a screen of its own.
                 if (appLogs) AssistChip(
@@ -404,6 +419,11 @@ private fun CategoryScreen(view: CategoryView) {
                         onMore = { actions.sheet = it },
                         scrollResetKey = Triple(sort, style, drill),
                         scrollLabel = remember(sort) { sortScrollLabel(sort) },
+                        dateOf = dateOf,
+                        sortBy = sort.by,
+                        onToggleDay = vm::toggleAll,
+                        scrollToDay = scrollDay,
+                        onScrolledToDay = { scrollDay = null },
                         excluded = excluded,
                         drag = drag,
                     )
@@ -411,5 +431,14 @@ private fun CategoryScreen(view: CategoryView) {
             } }
         }
     }
+    if (pickingDay && dateOf != null) DayPickerDialog(
+        days = remember(listItems, dateOf) { listItems.mapTo(HashSet()) { dayOf(dateOf(it)) } },
+        onDismiss = { pickingDay = false },
+        onPick = { day ->
+            pickingDay = false
+            vm.select(listItems.filter { dayOf(dateOf(it)) == day })
+            scrollDay = day
+        },
+    )
     FileActionsHost(actions, onChanged = vm::load, shownFolder = null)
 }

@@ -3,6 +3,8 @@ package com.trydent.files.core.storage
 import android.content.ContentResolver
 import android.content.Context
 import android.os.Environment
+import android.system.ErrnoException
+import android.system.Os
 import android.provider.MediaStore
 import androidx.compose.runtime.Immutable
 import com.trydent.files.core.root.RootManager
@@ -367,12 +369,13 @@ class CategoryRepository(
                     val path = cur.getString(0) ?: continue
                     // The media index keeps a file deleted behind its back (by a root tool, or a computer over
                     // USB) until its next scan: leave it out (a stat is ~0.1 ms) and have it forgotten.
-                    if (!File(path).exists()) { gone += path; continue }
+                    val st = try { Os.lstat(path) } catch (_: ErrnoException) { gone += path; continue }
                     out += FileItem(
                         location = FsLocation(LocalFileSystem.ID, path),
                         isDirectory = false,
                         size = cur.getLong(1),
                         lastModified = cur.getLong(2) * 1000L,
+                        addedAt = st.st_ctime * 1000L,
                         mimeType = cur.getString(3),
                     )
                 }

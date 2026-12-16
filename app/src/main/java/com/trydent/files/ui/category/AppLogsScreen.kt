@@ -166,7 +166,7 @@ fun AppLogsScreen() {
 private fun sortApps(apps: List<AppLogApp>, sort: SortSpec): List<AppLogApp> {
     val byName = compareBy<AppLogApp, String>(String.CASE_INSENSITIVE_ORDER) { it.label }
     var cmp: Comparator<AppLogApp> = when (sort.by) {
-        SortBy.Date -> compareBy<AppLogApp> { it.newest }.then(byName)
+        SortBy.Date, SortBy.Added -> compareBy<AppLogApp> { it.newest }.then(byName)
         SortBy.Size -> compareBy<AppLogApp> { it.size }.then(byName)
         else -> byName
     }

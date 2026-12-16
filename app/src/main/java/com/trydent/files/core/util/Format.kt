@@ -57,6 +57,21 @@ object Format {
         }
     }
 
+    private val weekdayMonthDay = DateTimeFormatter.ofPattern("EEE, MMM d")
+    private val weekdayFull = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy")
+
+    /** A day's heading above its files (dateHeading is too coarse for that: "Mar 2024" for every day in March). */
+    fun dayHeading(d: LocalDate): String {
+        if (d == LocalDate.EPOCH) return "No date"
+        val today = LocalDate.now()
+        return when {
+            d == today -> "Today"
+            d == today.minusDays(1) -> "Yesterday"
+            d.year == today.year -> d.format(weekdayMonthDay)
+            else -> d.format(weekdayFull)
+        }
+    }
+
     fun dateTime(ms: Long): String =
         if (ms <= 0) "" else Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(fullDateTime)
 
