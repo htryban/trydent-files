@@ -113,6 +113,8 @@ class AppContainer(val context: Context) {
     val rootAccess = RootAccess(context, root, settings, ops, scope)
     val modules = ModulesRepository(context, root)
     val moduleZips = ModuleZipScanner(context, scope, modules)
+    /** Zips, APKs and git links of modules, from the user's project folders and online. */
+    val moduleSources = com.trydent.files.core.root.ModuleSources(root, settings, scope)
     val folderSort = FolderSortStore(context, scope)
     /** Settings export and import. */
     val backup = SettingsBackup(context, settings, folderSort, listOf(object : SettingsBackup.Section {

@@ -164,6 +164,10 @@ data class AppSettings(
     val autoUpdateCheck: Boolean = true,
     /** Offer pre-releases too. */
     val updatePrereleases: Boolean = false,
+    /** Folders holding the user's own module projects (git checkouts), searched for zips, APKs and git remotes. */
+    val projectFolders: List<String> = emptyList(),
+    /** Source links the user set by hand, keyed "module:<id>" or "lsposed:<package>". */
+    val sourceLinks: Map<String, String> = emptyMap(),
 ) {
     /** What Home's Categories section shows, in order. Empty: the user hid the section. */
     val categories: List<CategoryRef> get() = CategoryLayout.shown(categoryOrder, customCategories, panePairs)
@@ -220,6 +224,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val logsCategoryOffered = booleanPreferencesKey("logs_category_offered")
         val autoUpdateCheck = booleanPreferencesKey("auto_update_check")
         val updatePrereleases = booleanPreferencesKey("update_prereleases")
+        val projectFolders = stringSetPreferencesKey("project_folders")
+        val sourceLinks = stringPreferencesKey("source_links")
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -299,6 +305,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         homeRows = homeRows(),
         autoUpdateCheck = this[K.autoUpdateCheck] ?: true,
         updatePrereleases = this[K.updatePrereleases] ?: false,
+        projectFolders = this[K.projectFolders].orEmpty().sorted(),
+        sourceLinks = sourceLinks(),
     )
 
     /**
@@ -362,6 +370,23 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     }
 
     fun clearDefaultApps() = set { it.remove(K.defaultApps) }
+
+    private val sourceLinksSerializer = MapSerializer(String.serializer(), String.serializer())
+
+    private fun Preferences.sourceLinks(): Map<String, String> =
+        this[K.sourceLinks]?.let { runCatching { json.decodeFromString(sourceLinksSerializer, it) }.getOrNull() }.orEmpty()
+
+    /** The source link for [key] ("module:<id>" or "lsposed:<package>"); null or blank: found by itself again. */
+    fun setSourceLink(key: String, url: String?) = set { p ->
+        val map = p.sourceLinks().toMutableMap()
+        if (url.isNullOrBlank()) map.remove(key) else map[key] = url.trim()
+        if (map.isEmpty()) p.remove(K.sourceLinks) else p[K.sourceLinks] = json.encodeToString(sourceLinksSerializer, map)
+    }
+
+    fun setProjectFolders(folders: List<String>) = set { p ->
+        val clean = folders.map { it.trimEnd('/').ifEmpty { "/" } }.toSet()
+        if (clean.isEmpty()) p.remove(K.projectFolders) else p[K.projectFolders] = clean
+    }
 
     /** Every stored value, for a settings export. */
     suspend fun snapshot(): Map<String, Any> = store.data.first().asMap().mapKeys { it.key.name }

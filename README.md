@@ -27,6 +27,14 @@ today. Dropbox and OneDrive are built but not yet tested against real accounts.
 - **Root:** browse the whole file system through a root service (libsu). The app detects the
   root manager, including renamed or hidden ones, and shows read-only views of installed
   KernelSU/Magisk modules and LSPosed modules with their scopes.
+  - **Source:** each module's sheet shows its zip or APK on the phone (to share or show in its
+    folder) and a link to its repository. The link comes from, in order: one you set, a git
+    checkout in your project folders (Modules › Project folders), `source=`, `homepage=` or
+    `updateJson=` in the module's `module.prop`, then the update json's `zipUrl` or the LSPosed
+    module repository.
+  - **Module authors:** for a root module, add `updateJson=` (raw GitHub link to an update json)
+    to `module.prop`. For an LSPosed module, add `source=https://github.com/you/repo` to
+    `META-INF/xposed/module.prop`. LSPosed ignores keys it doesn't know.
 - **Two panes when unfolded** (on windows 800dp wide or more): the divider follows a vertical
   hinge or can be dragged. Drag the divider to either edge to close a pane. Move or copy
   between panes with the transfer bar or by dragging files across.

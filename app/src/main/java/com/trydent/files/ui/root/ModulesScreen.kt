@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.ExtensionOff
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
@@ -134,7 +135,7 @@ fun RootModulesScreen() {
         title = "Modules",
         root = root,
         state = state,
-        onRefresh = { scope.launch { c.modules.refresh() } },
+        onRefresh = { scope.launch { c.modules.refresh(); c.moduleSources.refreshProjects() } },
         onOpenManager = if (manager != null) c.rootAccess::openManager else null,
         openManagerLabel = "Open ${manager?.label ?: "root manager"}",
     ) { pad ->
@@ -255,8 +256,7 @@ private fun ModuleSheet(m: RootModule, managerLabel: String?, onDismiss: () -> U
                 Spacer(Modifier.height(16.dp))
                 Text(it, style = MaterialTheme.typography.bodyLarge)
             }
-            Spacer(Modifier.height(12.dp))
-            HorizontalDivider()
+            RootModuleShareSection(m)
             Spacer(Modifier.height(4.dp))
             SelectionContainer {
                 Column {
@@ -316,7 +316,7 @@ fun LsposedScreen() {
         title = "LSPosed",
         root = root,
         state = state,
-        onRefresh = { scope.launch { c.modules.refresh() } },
+        onRefresh = { scope.launch { c.modules.refresh(); c.moduleSources.refreshProjects() } },
         onOpenManager = if (lsp != null) openManager else null,
         openManagerLabel = "Open LSPosed",
     ) { pad ->
@@ -454,8 +454,7 @@ private fun LsposedSheet(m: LsposedModule, onDismiss: () -> Unit) {
                     if (s.userId != 0) Pill("User ${s.userId}", Accent.Slate.tone(), Modifier.padding(start = 8.dp))
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            HorizontalDivider()
+            LsposedShareSection(m)
             Spacer(Modifier.height(4.dp))
             SelectionContainer {
                 Column {
@@ -505,6 +504,8 @@ private fun ModulesScaffold(
     val c = LocalAppContainer.current
     val nav = LocalNavigator.current
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    var projectFolders by rememberSaveable { mutableStateOf(false) }
+    if (projectFolders) ProjectFoldersSheet(onDismiss = { projectFolders = false })
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
@@ -513,6 +514,7 @@ private fun ModulesScaffold(
                 navigationIcon = { TipIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onClick = { nav.back() }) },
                 actions = {
                     TipIconButton(Icons.Rounded.Refresh, "Refresh", onClick = onRefresh, enabled = root is RootState.Granted)
+                    TipIconButton(Icons.Rounded.FolderSpecial, "Project folders", onClick = { projectFolders = true }, enabled = root is RootState.Granted)
                     if (onOpenManager != null) Tip(openManagerLabel) {
                         IconButton(onClick = onOpenManager) {
                             Icon(Icons.AutoMirrored.Rounded.OpenInNew, openManagerLabel)

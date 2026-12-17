@@ -67,6 +67,8 @@ data class LsposedModule(
     val description: String?,
     /** "libxposed API 101", "Xposed API 93 (legacy)", … */
     val api: String?,
+    /** META-INF/xposed/module.prop of a modern module (a source=… line gives its repository). */
+    val props: Map<String, String> = emptyMap(),
 ) {
     val enabled: Boolean get() = enabledUsers.isNotEmpty()
 }
@@ -218,6 +220,7 @@ class ModulesRepository(private val context: Context, private val root: RootMana
         val pi = runCatching { pm.getPackageInfo(pkg, PackageManager.GET_META_DATA) }.getOrNull()
         val ai = pi?.applicationInfo
         val apkPath = ai?.sourceDir ?: apk
+        val props = xposedProps(apkPath)
         return LsposedModule(
             pkg = pkg,
             label = ai?.loadLabel(pm)?.toString() ?: pkg,
@@ -228,7 +231,8 @@ class ModulesRepository(private val context: Context, private val root: RootMana
             enabledUsers = users,
             scope = scope,
             description = ai?.let(::xposedDescription),
-            api = xposedApi(ai, apkPath),
+            api = xposedApi(ai, props),
+            props = props.orEmpty(),
         )
     }
 
@@ -242,16 +246,23 @@ class ModulesRepository(private val context: Context, private val root: RootMana
         return (text ?: ai.loadDescription(pm)?.toString())?.trim()?.takeIf { it.isNotEmpty() }
     }
 
-    /** Modern modules carry META-INF/xposed/module.prop; legacy ones an xposedminversion meta-data. */
-    private fun xposedApi(ai: ApplicationInfo?, apk: String?): String? {
-        if (apk != null) runCatching {
-            ZipFile(apk).use { zip ->
+    /** A modern module's META-INF/xposed/module.prop; null for a legacy module (or an unreadable APK). */
+    private fun xposedProps(apk: String?): Map<String, String>? = apk?.let {
+        runCatching {
+            ZipFile(it).use { zip ->
                 zip.getEntry("META-INF/xposed/module.prop")?.let { e ->
                     val p = Properties().apply { zip.getInputStream(e).use(::load) }
-                    val v = p.getProperty("targetApiVersion") ?: p.getProperty("minApiVersion")
-                    return if (v != null) "libxposed API $v" else "libxposed"
+                    p.stringPropertyNames().associateWith { k -> p.getProperty(k).trim() }
                 }
             }
+        }.getOrNull()
+    }
+
+    /** Modern modules carry META-INF/xposed/module.prop; legacy ones an xposedminversion meta-data. */
+    private fun xposedApi(ai: ApplicationInfo?, props: Map<String, String>?): String? {
+        if (props != null) {
+            val v = props["targetApiVersion"] ?: props["minApiVersion"]
+            return if (v != null) "libxposed API $v" else "libxposed"
         }
         val legacy = ai?.metaData?.get("xposedminversion")?.toString()
         return legacy?.let { "Xposed API $it (legacy)" }
