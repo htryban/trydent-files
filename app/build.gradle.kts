@@ -30,8 +30,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // A test build can pose as another version: -PtfVersionCode=3 -PtfVersionName=1.0.1
-        versionCode = (project.findProperty("tfVersionCode") as String?)?.toInt() ?: 6
-        versionName = (project.findProperty("tfVersionName") as String?) ?: "1.3.1"
+        versionCode = (project.findProperty("tfVersionCode") as String?)?.toInt() ?: 7
+        versionName = (project.findProperty("tfVersionName") as String?) ?: "1.4.0"
         buildConfigField("String", "DROPBOX_APP_KEY", "\"${cloudId("dropboxAppKey")}\"")
         buildConfigField("String", "ONEDRIVE_CLIENT_ID", "\"${cloudId("onedriveClientId")}\"")
     }
