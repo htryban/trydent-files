@@ -37,7 +37,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.trydent.files.AppContainer
 import com.trydent.files.LocalAppContainer
+import com.trydent.files.core.vfs.FsLocation
+import com.trydent.files.ui.components.RouteLinks
+import com.trydent.files.ui.components.RoutePart
+import com.trydent.files.ui.components.folderPart
+import com.trydent.files.ui.components.joinParts
+import com.trydent.files.ui.components.placeParts
 import com.trydent.files.core.ops.OpProgress
 import com.trydent.files.core.ops.OpResult
 import com.trydent.files.core.ops.OpSpeed
@@ -106,7 +113,11 @@ fun TransferRunScreen() {
             Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     // Once it's over, the result says what it was ("Copied “tftest” to RAFT").
-                    if (p != null || result == null) Text(shown.notifyTitle.ifBlank { shown.title }, style = MaterialTheme.typography.titleLarge)
+                    Column {
+                        if (p != null || result == null) Text(shown.notifyTitle.ifBlank { shown.title }, style = MaterialTheme.typography.titleLarge)
+                        val route = remember(shown.sources, shown.dest) { c.transferRoute(shown) }
+                        if (route.isNotEmpty()) RouteLinks(route)
+                    }
                     val sp = speed ?: lastSpeed
                     if (p != null) Running(p, sp, now) else Ended(shown, sp, endedAt, result)
                     if (p != null) OutlinedButton(onClick = { c.ops.cancel() }) { Text("Cancel") }
@@ -160,10 +171,17 @@ private fun Running(p: OpProgress, sp: OpSpeed?, now: Long) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Now", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(p.currentName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (folder.isNotEmpty()) Text(
-                    folder, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
+                // The folder it's in, a link when it's known which place it's on (one of the job's sources).
+                val fsId = p.sources.firstOrNull { p.currentPath.startsWith(it.path.trimEnd('/') + "/") || p.currentPath == it.path }?.fsId
+                if (folder.isNotEmpty()) {
+                    if (fsId != null) RouteLinks(
+                        listOf(RoutePart(folder, FsLocation(fsId, folder), listOf(FsLocation(fsId, p.currentPath)))),
+                        style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                    ) else Text(
+                        folder, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (p.currentSize > 0) {
                     val done = (p.bytesDone - p.currentStart).coerceIn(0, p.currentSize)
                     LinearProgressIndicator(progress = { done.toFloat() / p.currentSize }, modifier = Modifier.fillMaxWidth())
@@ -196,4 +214,21 @@ private fun Ended(p: OpProgress, sp: OpSpeed?, endedAt: Long, result: OpResult?)
         }
     }
     if (sp != null && sp.perSecond.size > 1) SpeedGraph(sp.perSecond, 140)
+}
+
+/**
+ * "Download → RAFT › Backups › razr": the folders the items came from (opening one highlights them)
+ * and where they go, each a link. Empty for a job that names no places.
+ */
+private fun AppContainer.transferRoute(p: OpProgress): List<RoutePart> {
+    if (p.sources.isEmpty() && p.dest == null) return emptyList()
+    val byFolder = p.sources.groupBy { it.parent }
+    val from = byFolder.mapNotNull { (folder, items) -> folder?.let { folderPart(it).copy(reveal = items) } }
+    return buildList {
+        if (from.isNotEmpty()) addAll(joinParts(from))
+        p.dest?.let { d ->
+            if (isNotEmpty()) add(RoutePart(" → "))
+            addAll(placeParts(d))
+        }
+    }
 }

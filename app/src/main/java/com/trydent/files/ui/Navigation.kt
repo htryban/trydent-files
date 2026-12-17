@@ -92,6 +92,9 @@ class SplitRequest(val share: Float, val swapped: Boolean)
 /** Which way the other pane lies from a pane, for the transfer bar's arrow. */
 enum class PaneSide { Left, Right, Above, Below }
 
+/** The live progress pages, which folders opened from them stay above. */
+private val Route.isRunScreen get() = this is Route.TransferRunning || this is Route.BackupRunning
+
 enum class Tab(val label: String, val icon: ImageVector, val selectedIcon: ImageVector, val root: Route) {
     Browse("Browse", Icons.Outlined.Folder, Icons.Rounded.Folder, Route.Home),
     Network("Network", Icons.Outlined.Cloud, Icons.Rounded.Cloud, Route.Network),
@@ -274,12 +277,35 @@ class Navigator(private val state: NavState, val pane: Int) {
         if (state.tab != Tab.Browse) state.tab = Tab.Browse
         val s = state.panes[pane]
         state.activePane = pane
+        // Not past a progress screen opened along the way: back still returns to it.
+        val floor = s.indexOfLast { it.isRunScreen } + 1
         val idx = s.indexOfLast { it is Route.Browse && it.location == location }
-        if (idx >= 0) {
+        if (idx >= floor) {
             while (s.size > idx + 1) s.removeAt(s.lastIndex)
         } else {
             s.add(Route.Browse(location))
         }
+    }
+
+    /**
+     * Opens [location] (or, with [reveal], their folder with them highlighted) on top of the screen
+     * showing now, so back returns to it: a progress page's links. From another tab, that screen
+     * goes along onto the Browse stack first.
+     */
+    fun browseFrom(location: FsLocation, reveal: List<FsLocation> = emptyList()) {
+        val here = top
+        val s = state.panes[pane]
+        if (state.tab != Tab.Browse) {
+            state.tab = Tab.Browse
+            if (here != null && s.lastOrNull() != here) s.add(here)
+        }
+        state.activePane = pane
+        val first = reveal.firstOrNull()
+        val folder = first?.parent
+        if (first != null && folder != null) {
+            state.pendingReveal = RevealRequest(first, pane, reveal.drop(1))
+            s.add(Route.Browse(folder))
+        } else s.add(Route.Browse(location))
     }
 
     /** Opens [location]'s folder in this pane and has it scroll to the item and highlight it. */

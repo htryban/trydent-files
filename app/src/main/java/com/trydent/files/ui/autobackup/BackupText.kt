@@ -16,6 +16,12 @@ import com.trydent.files.core.autobackup.PlanStatus
 import com.trydent.files.core.autobackup.RunResult
 import com.trydent.files.core.autobackup.ScheduleKind
 import com.trydent.files.core.util.Format
+import com.trydent.files.core.vfs.FsLocation
+import com.trydent.files.core.vfs.LocalFileSystem
+import com.trydent.files.ui.components.RoutePart
+import com.trydent.files.ui.components.folderPart
+import com.trydent.files.ui.components.joinParts
+import com.trydent.files.ui.components.placeParts
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -120,6 +126,30 @@ fun routeText(c: AppContainer, plan: BackupPlan): String {
     if (plan.direction != PlanDirection.Download) return sourceSummary(plan.sources) + " → " + destinationText(c, plan)
     val to = plan.destination?.name?.takeIf { it.isNotEmpty() && it != "/" } ?: plan.destination?.let { "Phone" } ?: "Not chosen"
     return sourceSummary(c, plan) + " → " + to
+}
+
+/**
+ * [routeText] with links: each source folder and each folder of the destination opens in the browser.
+ * Phone setup and "and 3 more" stay plain.
+ */
+fun routeParts(c: AppContainer, plan: BackupPlan): List<RoutePart> {
+    val src = plan.sources
+    val download = plan.direction == PlanDirection.Download
+    val from: List<RoutePart> = when {
+        !download && src.wholeDevice -> listOfNotNull(
+            RoutePart("Whole phone", FsLocation(LocalFileSystem.ID, c.storage.primaryPath)),
+            RoutePart(" and phone setup").takeIf { src.setup.isNotEmpty() },
+        )
+        download -> joinParts(src.folders.map { loc ->
+            val label = c.fileSystems.find(loc.fsId)?.label
+            if (label == null) RoutePart(DownloadPaths.sourceText(loc, "Not connected"))
+            else RoutePart(DownloadPaths.sourceText(loc, label), loc)
+        })
+        src.folders.isEmpty() -> listOf(RoutePart(if (src.setup.isEmpty()) "Nothing chosen" else "Phone setup"))
+        else -> joinParts(src.folders.map { c.folderPart(it) }) + listOfNotNull(RoutePart(" and phone setup").takeIf { src.setup.isNotEmpty() })
+    }
+    val to = plan.destination?.let { c.placeParts(it) } ?: listOf(RoutePart("Not chosen"))
+    return from + RoutePart(" → ") + to
 }
 
 /** "RAFT › Backups › razr": the file system's name and the last two folders. */

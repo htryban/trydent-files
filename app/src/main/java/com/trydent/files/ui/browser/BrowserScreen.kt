@@ -308,7 +308,7 @@ fun FsLocation.displayName(primaryPath: String): String = when {
 }
 
 /** Crumbs worth showing: local paths start at their volume, others at /. */
-private fun crumbs(location: FsLocation, primaryPath: String): List<FsLocation> {
+internal fun crumbs(location: FsLocation, primaryPath: String): List<FsLocation> {
     val all = location.lineage()
     if (location.fsId != LocalFileSystem.ID) return all
     val start = when {

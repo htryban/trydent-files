@@ -57,6 +57,7 @@ import com.trydent.files.core.autobackup.RunResult
 import com.trydent.files.core.util.Format
 import com.trydent.files.ui.LocalNavigator
 import com.trydent.files.ui.Route
+import com.trydent.files.ui.components.RouteLinks
 import com.trydent.files.ui.components.TipIconButton
 import kotlinx.coroutines.delay
 
@@ -160,10 +161,7 @@ private fun RunSection(
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column {
                 Text(plan.name, style = MaterialTheme.typography.titleLarge)
-                Text(
-                    routeText(c, plan), style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
+                RouteLinks(routeParts(c, plan))
             }
             val last = status.lastRun
             when {

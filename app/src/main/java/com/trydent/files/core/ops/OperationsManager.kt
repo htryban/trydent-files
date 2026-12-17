@@ -61,6 +61,9 @@ data class OpProgress(
     val currentPath: String = "",
     val currentSize: Long = 0,
     val currentStart: Long = 0,
+    /** What the job reads from and where it writes, for the progress page's links. */
+    val sources: List<FsLocation> = emptyList(),
+    val dest: FsLocation? = null,
 ) {
     /** null while sizing up the job. */
     val fraction: Float?
@@ -542,7 +545,10 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                 startedAt = System.currentTimeMillis(), sources = items.map { it.location.toJ() }, dest = dest.toJ(), targets = targets.toList(),
                 clashes = items.indices.map { clashes[it]?.name },
             ))
-            val p = MutableStateFlow(OpProgress(title = "$verb ${plural(items.size)}", notifyTitle = "$verb $subject to $where"))
+            val p = MutableStateFlow(OpProgress(
+                title = "$verb ${plural(items.size)}", notifyTitle = "$verb $subject to $where",
+                sources = items.map { it.location }, dest = dest,
+            ))
             val forward = launch {
                 p.collect { v ->
                     _progress.value = v
@@ -931,7 +937,7 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                 kind = JobKind.Compress, subject = plural(items.size), destLabel = place(dest), startedAt = System.currentTimeMillis(),
                 sources = items.map { it.location.toJ() }, dest = dest.toJ(), zipName = name,
             ))
-            _progress.value = OpProgress(title = "Compressing ${plural(items.size)}")
+            _progress.value = OpProgress(title = "Compressing ${plural(items.size)}", sources = items.map { it.location }, dest = dest)
             val destFs = fss[dest]
             var target: FsLocation? = null
             var written = false
