@@ -1,6 +1,7 @@
 package com.trydent.files.core.autobackup
 
 import com.trydent.files.core.diag.DiagLog
+import com.trydent.files.core.net.Tailscale
 import android.content.Context
 import android.content.Intent
 import android.util.Log
@@ -240,7 +241,7 @@ class BackupManager(
      * Only one plan runs at a time; a second waits here.
      */
     suspend fun execute(planId: String, trigger: RunTrigger, due: Long?, inline: Boolean = false) {
-        val plan = plan(planId) ?: return
+        val plan = plan(planId) ?: run { Tailscale.release(holder(planId)); return }
         val me = currentCoroutineContext()[Job] ?: return
         if (running.putIfAbsent(planId, me) != null) { DiagLog.i(TAG, "${plan.name}: already running"); return }
         if (inline) this.inline += planId
@@ -258,9 +259,14 @@ class BackupManager(
             }
             runLock.withLock {
                 runningName = plan.name
-                try { runPlan(plan, trigger, due, inline) } finally { runningName = null }
+                try {
+                    if (trigger == RunTrigger.Manual) holdTailscaleIfNeeded(plan)
+                    runPlan(plan, trigger, due, inline)
+                } finally { runningName = null }
             }
         } finally {
+            // Held by the job's probe (scheduled) or above (by hand); the last one out turns Tailscale off.
+            Tailscale.release(holder(planId))
             running.remove(planId)
             this.inline -= planId
             lastEmit.remove(planId)
@@ -341,9 +347,18 @@ class BackupManager(
             }
             DiagLog.i(TAG, "${plan.name}: Swift Backup still busy after 3 hours; running anyway")
         }
-        val problem = try {
-            withTimeout(PROBE_TIMEOUT_MS) { BackupEngine.probePlan(fileSystems, plan) }
-        } catch (e: TimeoutCancellationException) { "Can't reach ${destinationLabel(plan)} (no answer in 2 min)" }
+        var cause: Throwable? = null
+        var problem = probe(plan) { cause = it }
+        if (problem != null && Tailscale.couldHelp(cause) && tailscaleAllowed(plan, remote)) {
+            setActivity(planId, PlanActivity.Waiting("Connecting Tailscale"))
+            if (Tailscale.hold(holder(planId))) {
+                DiagLog.i(TAG, "${plan.name}: trying again over Tailscale")
+                problem = probe(plan) { }
+                if (problem != null) Tailscale.release(holder(planId))
+            }
+        }
+        // Reached over Tailscale that another backup turned on: hold it too, so that one ending doesn't cut this off.
+        if (problem == null && Tailscale.heldByUs) Tailscale.hold(holder(planId))
         if (problem != null) {
             DiagLog.i(TAG, "${plan.name}: $problem")
             noteTry(plan, System.currentTimeMillis(), problem)
@@ -360,6 +375,41 @@ class BackupManager(
             DiagLog.w(TAG, "${plan.name}: service not allowed (${e.message}); running inside the job")
             execute(planId, RunTrigger.Scheduled, due, inline = true)
         }
+    }
+
+    private suspend fun probe(plan: BackupPlan, failure: (Throwable) -> Unit): String? = try {
+        withTimeout(PROBE_TIMEOUT_MS) { BackupEngine.probePlan(fileSystems, plan, failure) }
+    } catch (e: TimeoutCancellationException) { "Can't reach ${destinationLabel(plan)} (no answer in 2 min)" }
+
+    private fun holder(planId: String) = "backup:$planId"
+
+    /**
+     * Whether a run of [plan] may turn Tailscale on when its server doesn't answer at its own address. The
+     * plan's network rule has passed by now (the job's unmetered constraint, the home Wi-Fi check); a plan
+     * kept to home Wi-Fi, or a phone on one of the plan's home networks, never needs Tailscale to get home.
+     */
+    private suspend fun tailscaleAllowed(plan: BackupPlan, remote: Boolean): Boolean {
+        if (!remote || !Tailscale.autoAllowed()) return false
+        if (plan.conditions.network == NetworkRule.HomeWifi) return false
+        val home = plan.conditions.homeWifi
+        if (home.isNotEmpty() && conditions.currentWifi() in home) {
+            DiagLog.i(TAG, "${plan.name}: on home Wi-Fi; not connecting Tailscale")
+            return false
+        }
+        return true
+    }
+
+    /** A run started by hand: Tailscale comes on if the server only answers through it, as for a scheduled run. */
+    private suspend fun holdTailscaleIfNeeded(plan: BackupPlan) {
+        if (Tailscale.heldByUs) { Tailscale.hold(holder(plan.id)); return }
+        if (Tailscale.state.value == Tailscale.State.On) return
+        val remote = if (plan.direction == PlanDirection.Download) plan.sources.folders.any { fileSystems.find(it.fsId)?.isRemote ?: true }
+        else fileSystems.find(plan.destination?.fsId.orEmpty())?.isRemote ?: true
+        if (!remote) return
+        var cause: Throwable? = null
+        if (probe(plan) { cause = it } == null || !Tailscale.couldHelp(cause) || !tailscaleAllowed(plan, true)) return
+        setActivity(plan.id, PlanActivity.Waiting("Connecting Tailscale"))
+        if (Tailscale.hold(holder(plan.id))) DiagLog.i(TAG, "${plan.name}: running over Tailscale")
     }
 
     /** Holds the plan back for [delayMs], or gives up (skipped, or failed for an unreachable destination) at the deadline. */

@@ -811,8 +811,8 @@ class BackupEngine(
         private const val MAX_NOTED = 5000
 
         /** [probe] for the plan's direction: a download looks at its sources, a backup at its destination. */
-        suspend fun probePlan(fileSystems: FileSystems, plan: BackupPlan): String? {
-            if (plan.direction != PlanDirection.Download) return probe(fileSystems, plan.destination)
+        suspend fun probePlan(fileSystems: FileSystems, plan: BackupPlan, failure: (Throwable) -> Unit = {}): String? {
+            if (plan.direction != PlanDirection.Download) return probe(fileSystems, plan.destination, failure)
             if (plan.sources.folders.isEmpty()) return "No folders to download are set"
             if (plan.destination == null) return "No folder on the phone is set"
             for (loc in plan.sources.folders) {
@@ -821,6 +821,7 @@ class BackupEngine(
                     fs.exists(loc.path)
                 } catch (e: CancellationException) { throw e } catch (e: Exception) {
                     DiagLog.w(TAG, "probe ${fs.label} ${loc.path} failed", e)
+                    failure(e)
                     return "Can't reach ${fs.label} (${why(e)})"
                 }
             }
@@ -828,7 +829,7 @@ class BackupEngine(
         }
 
         /** A quick look at the destination: null when it answers, else why not. Used before a scheduled run. */
-        suspend fun probe(fileSystems: FileSystems, dest: FsLocation?): String? {
+        suspend fun probe(fileSystems: FileSystems, dest: FsLocation?, failure: (Throwable) -> Unit = {}): String? {
             if (dest == null) return "No destination is set"
             val fs = fileSystems.find(dest.fsId) ?: return "Can't reach the destination"
             return try {
@@ -836,6 +837,7 @@ class BackupEngine(
                 null
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 DiagLog.w(TAG, "probe ${fs.label} ${dest.path} failed", e)
+                failure(e)
                 "Can't reach ${fs.label} (${why(e)})"
             }
         }

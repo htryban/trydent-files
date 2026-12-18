@@ -371,7 +371,13 @@ fun AppRoot() {
                     "audio:close" -> container.audio.close()
                     "info:open" -> com.trydent.files.ui.viewer.InfoPanelDebug.commands.tryEmit(true)
                     "info:close" -> com.trydent.files.ui.viewer.InfoPanelDebug.commands.tryEmit(false)
-                    else -> if (cmd.startsWith("view:")) scope.launch { debugView(container, cmd.removePrefix("view:")) }
+                    // "xfer:<fsId>|<path>|<destFsId>|<destFolder>" copies one item there as a background transfer.
+                    else -> if (cmd.startsWith("xfer:")) scope.launch {
+                        val (fsId, path, destFs, destPath) = cmd.removePrefix("xfer:").split('|')
+                        val item = runCatching { container.fileSystems.find(fsId)!!.stat(path) }.getOrNull() ?: return@launch
+                        container.ops.transfer(listOf(item), com.trydent.files.core.vfs.FsLocation(destFs, destPath), move = false)
+                    }
+                    else if (cmd.startsWith("view:")) scope.launch { debugView(container, cmd.removePrefix("view:")) }
                     else if (cmd.startsWith("edit:")) com.trydent.files.ui.viewer.EditorDebug.command?.invoke(cmd.removePrefix("edit:"))
                     else if (cmd.startsWith("homestyle:")) {
                         com.trydent.files.core.settings.StorageCardStyle.entries

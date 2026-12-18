@@ -149,6 +149,10 @@ class AppContainer(val context: Context) {
     val video = VideoController(context, fileSystems) { ops.message(it) }
     /** Scheduled backups to network shares, clouds and other volumes. */
     val backups: Backups = BackupManager(context, fileSystems, root, storage, ops, scope)
+
+    init {
+        com.trydent.files.core.net.Tailscale.autoAllowed = { settings.settings.value.autoTailscale }
+    }
     /** In-app updates from GitHub Releases; its state feeds Home's banner and Settings › About. */
     val updater = Updater(context, settings, ops, scope) {
         backups.status.value.values.any { it.activity !is com.trydent.files.core.autobackup.PlanActivity.Idle && it.activity !is com.trydent.files.core.autobackup.PlanActivity.Waiting }

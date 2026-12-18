@@ -116,6 +116,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.trydent.files.BuildConfig
 import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.SystemUpdate
 import com.trydent.files.core.update.CheckPhase
@@ -695,6 +696,19 @@ fun SettingsScreen() {
                 trailing = if (exempt) null else ({
                     androidx.compose.material3.Button(onClick = { com.trydent.files.core.ops.BatteryExemption.request(ctx) }) { Text("Allow") }
                 }),
+            )
+        }
+
+        entry("Background", "Connect Tailscale automatically", "tailscale vpn tailnet away from home backup transfer connect automatic remote nas") {
+            val ts by com.trydent.files.core.net.Tailscale.state.collectAsStateWithLifecycle()
+            val installed = ts != com.trydent.files.core.net.Tailscale.State.NotInstalled
+            GroupRow(
+                "Connect Tailscale automatically", Icons.Rounded.VpnKey, Accent.Teal.tone(),
+                subtitle = if (!installed) "Tailscale isn't installed"
+                else "When a backup or transfer can't reach a server at home, turn Tailscale on, and off again when it's done. Follows each backup's Wi-Fi rule.",
+                enabled = installed,
+                onClick = { c.settings.setAutoTailscale(!s.autoTailscale) },
+                trailing = { Switch(checked = s.autoTailscale, enabled = installed, onCheckedChange = c.settings::setAutoTailscale) },
             )
         }
 

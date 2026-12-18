@@ -305,6 +305,8 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
      * or at once when the network or Tailscale changes) for up to 10 minutes per outage. [block] is told when it
      * is a retry. Other errors, and a cancel, pass through.
      */
+    private val TAILSCALE_HOLDER = "transfer"
+
     private suspend fun <T> awaitNet(p: MutableStateFlow<OpProgress>, a: FileSystem, b: FileSystem, what: String, block: suspend (retry: Boolean) -> T): T {
         var outageStart = 0L; var tries = 0
         while (true) {
@@ -327,6 +329,12 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
                     throw e
                 }
                 p.value = p.value.copy(waiting = "Waiting for ${(if (b.isRemote) b else a).label}…")
+                // Neither address answered: turn Tailscale on (the setting allowing) and try again at once.
+                if (Tailscale.couldHelp(e) && Tailscale.state.value != Tailscale.State.On) {
+                    p.value = p.value.copy(waiting = "Connecting Tailscale…")
+                    if (Tailscale.hold(TAILSCALE_HOLDER)) { Log.i(TAG, "$what: Tailscale on, trying again"); tries++; continue }
+                    p.value = p.value.copy(waiting = "Waiting for ${(if (b.isRemote) b else a).label}…")
+                }
                 val wait = when (tries) { 0 -> 5; 1 -> 10; 2 -> 20; else -> 30 } * 1000L
                 tries++
                 withTimeoutOrNull(wait) { netSignal.receive() }
@@ -347,7 +355,12 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
         // A new job takes the journal over: the old leftover can't be resumed after this.
         if (journaled && _interrupted.value != null) clearInterrupted()
         val j = scope.launch(Dispatchers.IO) {
-            try { block() } finally {
+            try {
+                // Started while a backup has Tailscale on: hold it too, so the backup ending doesn't cut this off.
+                if (Tailscale.heldByUs) Tailscale.hold(TAILSCALE_HOLDER)
+                block()
+            } finally {
+                Tailscale.release(TAILSCALE_HOLDER)
                 val reason = failReason; failReason = null
                 if (journaled) { if (reason != null) keepFailed(reason) else journal.end() }
                 journaledNow = false
@@ -459,11 +472,20 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
         if (_conflict.value != null) return
         // Until this paste has started (or was called off), another one waits: both would share the job and journal.
         preparing = true
+        var held = false
+        var started = false
         scope.launch { try {
             // Names already taken in the destination: ask whether to replace them, keep both or skip.
-            val found = runCatching { conflicts(items, dest, move) }.getOrElse { emptyMap() }
+            // A server that only answers through Tailscale: turn it on first (the setting allowing), so the check counts.
+            val found = runCatching { conflicts(items, dest, move) }.getOrElse { e ->
+                if (Tailscale.couldHelp(e) && Tailscale.hold(TAILSCALE_HOLDER)) {
+                    held = true
+                    runCatching { conflicts(items, dest, move) }.getOrElse { emptyMap() }
+                } else emptyMap()
+            }
             if (found.isEmpty()) {
                 if (busy) { message("Another operation is still running"); return@launch }
+                started = true
                 runTransfer(items, dest, move, fromClipboard, null)
                 return@launch
             }
@@ -477,10 +499,15 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
             val choice = answer.await()
             if (choice == null) return@launch
             if (busy) { message("Another operation is still running"); return@launch }
+            started = true
             runTransfer(items, dest, move, fromClipboard, null, found.mapValues { (_, c) ->
                 if (choice == ConflictChoice.Replace && !c.replaceable) ConflictChoice.KeepBoth else choice
             })
-        } finally { preparing = false } }
+        } finally {
+            preparing = false
+            // Called off before it began: the job's own end (launchJob) won't release Tailscale.
+            if (held && !started) Tailscale.release(TAILSCALE_HOLDER)
+        } }
     }
 
     /** A paste is checking names or waiting on the conflict prompt ([transfer]). */
@@ -557,6 +584,13 @@ class OperationsManager(private val fss: FileSystems, private val scope: Corouti
             }
             var skippedClashes = 0
             try {
+                // The server answers before anything starts; if it doesn't, wait (and try Tailscale) as for a drop.
+                fss.find(items[0].location.fsId)?.let { firstSrc ->
+                    if (destFs.isRemote || firstSrc.isRemote) awaitNet(p, firstSrc, destFs, "reaching $where") {
+                        if (destFs.isRemote) destFs.exists(dest.path)
+                        for (item in items) fss.find(item.location.fsId)?.takeIf { it.isRemote }?.exists(item.path)
+                    }
+                }
                 // Start over: what this job created goes first, only those names.
                 for (t in resume?.purge.orEmpty()) {
                     val path = dest.child(t).path

@@ -88,6 +88,8 @@ data class AppSettings(
     val copyForOtherApps: Boolean = true,
     /** Mark exported clips so the optional LSPosed hook hides System UI's "Copied" popup for them. */
     val quietCopy: Boolean = true,
+    /** Backups and transfers turn Tailscale on when a server answers only through it (see core/net/Tailscale.hold). */
+    val autoTailscale: Boolean = true,
     /** Deleting on this device moves files to Android's trash (30 days) instead of deleting them for good. */
     val useTrash: Boolean = true,
     /** With the trash on, files only root can reach (app data, Android/data) go to a trash in /data/trydent-trash. */
@@ -185,6 +187,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val hidden = booleanPreferencesKey("show_hidden")
         val copyForOtherApps = booleanPreferencesKey("copy_for_other_apps")
         val quietCopy = booleanPreferencesKey("quiet_copy")
+        val autoTailscale = booleanPreferencesKey("auto_tailscale")
         val useTrash = booleanPreferencesKey("use_trash")
         val rootTrash = booleanPreferencesKey("root_trash")
         val foldersFirst = booleanPreferencesKey("folders_first")
@@ -265,6 +268,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         showHidden = this[K.hidden] ?: false,
         copyForOtherApps = this[K.copyForOtherApps] ?: true,
         quietCopy = this[K.quietCopy] ?: true,
+        autoTailscale = this[K.autoTailscale] ?: true,
         useTrash = this[K.useTrash] ?: true,
         rootTrash = this[K.rootTrash] ?: true,
         foldersFirst = this[K.foldersFirst] ?: true,
@@ -327,6 +331,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     fun setShowHidden(v: Boolean) = set { it[K.hidden] = v }
     fun setCopyForOtherApps(v: Boolean) = set { it[K.copyForOtherApps] = v }
     fun setQuietCopy(v: Boolean) = set { it[K.quietCopy] = v }
+    fun setAutoTailscale(v: Boolean) = set { it[K.autoTailscale] = v }
     fun setUseTrash(v: Boolean) = set { it[K.useTrash] = v }
     fun setRootTrash(v: Boolean) = set { it[K.rootTrash] = v }
     fun setFoldersFirst(v: Boolean) = set { it[K.foldersFirst] = v }
