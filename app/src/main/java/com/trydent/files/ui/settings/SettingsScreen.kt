@@ -93,7 +93,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import com.trydent.files.ui.components.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -812,7 +812,7 @@ fun SettingsScreen() {
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                     )
                 } else {
-                    LargeTopAppBar(
+                    com.trydent.files.ui.components.TabTopBar(
                         title = { Text("Settings") },
                         actions = { TipIconButton(Icons.Rounded.Search, "Search settings", onClick = { searching = true; focusPending = true }) },
                         scrollBehavior = scroll,
@@ -829,7 +829,7 @@ fun SettingsScreen() {
             LazyColumn(
                 state = if (searching) searchListState else listState,
                 modifier = Modifier.fillMaxSize().widthIn(max = 960.dp).then(if (searching) Modifier.imePadding() else Modifier),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding(), bottom = 96.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + 24.dp),
             ) {
                 if (searchingNow && groups.isEmpty()) {
                     item(key = "none") {

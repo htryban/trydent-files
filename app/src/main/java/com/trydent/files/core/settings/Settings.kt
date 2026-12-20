@@ -131,6 +131,8 @@ data class AppSettings(
     val startFolder: FsLocation? = null,
     /** A light tick under the finger when switching tabs. */
     val navHaptics: Boolean = true,
+    /** Unfolded, the tabs dock down the right side (true) or across the top (false). The dock's own button switches it. */
+    val dockSide: Boolean = true,
     /** A Backups tab in the navigation bar: null = automatic (shown once a backup exists), else the user's choice. */
     val backupsTab: Boolean? = null,
     /** Set once these are the stored values, not the defaults a screen sees before DataStore has loaded. */
@@ -211,6 +213,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val panePairs = stringPreferencesKey("pane_pairs")
         val startFolder = stringPreferencesKey("start_folder")
         val navHaptics = booleanPreferencesKey("nav_haptics")
+        val dockSide = booleanPreferencesKey("dock_side")
         val backupsTab = booleanPreferencesKey("backups_tab")
         val builtInViewer = booleanPreferencesKey("builtin_viewer")
         val textEditor = booleanPreferencesKey("text_editor")
@@ -293,6 +296,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         panePairs = panePairs(),
         startFolder = this[K.startFolder]?.let(SearchExclusions::decode),
         navHaptics = this[K.navHaptics] ?: true,
+        dockSide = this[K.dockSide] ?: true,
         backupsTab = this[K.backupsTab],
         loaded = true,
         builtInViewer = this[K.builtInViewer] ?: true,
@@ -355,6 +359,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     fun setPanesSwapped(v: Boolean) = set { it[K.panesSwapped] = v }
     fun setPaneSplit(v: Float) = set { it[K.paneSplit] = v }
     fun setNavHaptics(v: Boolean) = set { it[K.navHaptics] = v }
+    fun setDockSide(v: Boolean) = set { it[K.dockSide] = v }
     fun setBackupsTab(v: Boolean) = set { it[K.backupsTab] = v }
     fun setAutoUpdateCheck(v: Boolean) = set { it[K.autoUpdateCheck] = v }
     fun setUpdatePrereleases(v: Boolean) = set { it[K.updatePrereleases] = v }

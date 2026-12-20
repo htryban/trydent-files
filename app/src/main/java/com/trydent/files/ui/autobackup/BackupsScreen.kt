@@ -45,7 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
+import com.trydent.files.ui.components.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -166,8 +166,9 @@ fun BackupsScreen() {
             val now = System.currentTimeMillis()
             val showSetup = plans.any { it.enabled && it.schedule.kind != com.trydent.files.core.autobackup.ScheduleKind.Manual }
             LazyColumn(
-                Modifier.fillMaxSize().padding(pad),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                // Only the top: the list runs on under the floating dock and pads its end instead.
+                Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = pad.calculateBottomPadding() + 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (showSetup && !env.unrestricted) item(key = "setup-battery") {

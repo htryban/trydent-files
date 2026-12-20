@@ -26,6 +26,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import kotlin.math.roundToInt
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -89,8 +93,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.adaptive.currentWindowDpSize
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteItem
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuite
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
@@ -436,47 +438,43 @@ fun AppRoot() {
     val tabs = Tab.entries.filter { it != Tab.Backups || showBackupsTab }
 
     val cornerHost = remember { CornerFabHost() }
-    // The browser's button goes in the rail's bottom corner when the tabs leave room for it: a short
-    // window stacks them from the top, and an estimate of their height says whether they'd reach it.
+    // Unfolded, the tabs dock down the side or across the top (the dock's button); a short window keeps them on the side.
+    val dockSide = settings.dockSide || short
+    // The browser's button goes in the dock's bottom corner when it's on the side and the tabs leave
+    // room for it: a short window stacks them from the top, and an estimate of their height says whether they'd reach it.
     val density = LocalDensity.current
     val sys = WindowInsets.systemBars
-    val tabsBottom = if (short) with(density) { sys.getTop(this).toDp() } + 72.dp * (tabs.size + 1)
-    else (windowHeight + 72.dp * tabs.size) / 2
-    val fabTop = windowHeight - with(density) { sys.getBottom(this).toDp() } - 16.dp - 56.dp
-    val cornerFab = if (isRail && tabsBottom + 8.dp <= fabTop) cornerHost else null
+    val tabsHeight = 68.dp * tabs.size
+    val tabsBottom = if (short) with(density) { sys.getTop(this).toDp() } + 8.dp + 48.dp * 3 + 16.dp + tabsHeight
+    else (windowHeight + tabsHeight) / 2
+    val fabTop = windowHeight - with(density) { sys.getBottom(this).toDp() } - 20.dp - 56.dp
+    val cornerFab = if (isRail && dockSide && tabsBottom + 8.dp <= fabTop) cornerHost else null
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(
             LocalCornerFabHost provides cornerFab,
             com.trydent.files.ui.LocalSnackbarShowing provides (snackbar.currentSnackbarData != null),
+            com.trydent.files.ui.components.LocalDockOnTop provides (isRail && !dockSide),
         ) {
         NavFrame(
-            type = suiteType,
-            cornerFab = cornerFab,
             rail = isRail,
-            items = {
-                tabs.forEach { t ->
-                    NavigationSuiteItem(
-                        selected = t == nav.tab,
-                        onClick = { navTick(); active.selectTab(t) },
-                        icon = { Icon(if (t == nav.tab) t.selectedIcon else t.icon, contentDescription = null) },
-                        label = { Text(t.label) },
-                        navigationSuiteType = suiteType,
-                    )
-                }
-            },
-            // On a rail the tabs sit mid-height, in thumb reach on the big unfolded screen. A short
-            // window (a phone on its side) has no room to center below the search button, so there
-            // the tabs follow it.
-            itemArrangement = if (short) Arrangement.Top else Arrangement.Center,
-            railHeader = {
-                if (isRail) RailActions(
-                    onSearch = { navTick(); active.search() },
-                    // Short windows: the toggle doesn't fit; Settings has it.
-                    dualAvailable = wide && !short && nav.tab == Tab.Browse,
-                    dual = settings.dualPane,
-                    onToggleDual = { container.settings.setDualPane(!settings.dualPane) },
+            side = dockSide,
+            cornerFab = cornerFab,
+            tabs = tabs,
+            selected = nav.tab,
+            onSelect = { t -> navTick(); active.selectTab(t) },
+            actions = buildList {
+                add(DockAction(Icons.Rounded.Search, "Search") { navTick(); active.search() })
+                // Short windows: the toggle doesn't fit; Settings has it. Off Browse it only keeps its place.
+                if (wide && !short) add(
+                    DockAction(
+                        if (settings.dualPane) Icons.Rounded.ViewAgenda else Icons.Rounded.VerticalSplit,
+                        if (settings.dualPane) "One pane" else "Two panes",
+                        shown = nav.tab == Tab.Browse,
+                    ) { container.settings.setDualPane(!settings.dualPane) },
                 )
             },
+            // A short window (a phone on its side) has no height to spare for a pill across the top.
+            onToggle = if (short) null else ({ navTick(); container.settings.setDockSide(!settings.dockSide) }),
         ) {
             Box(Modifier.fillMaxSize()) {
                 AnimatedContent(
@@ -488,7 +486,7 @@ fun AppRoot() {
                     label = "tab",
                 ) { tab ->
                     holder.SaveableStateProvider(tab.name) {
-                        if (tab == Tab.Browse) BrowsePanes(nav, dual, viewerOpen, railAtEnd = isRail, onClosePane = {
+                        if (tab == Tab.Browse) BrowsePanes(nav, dual, viewerOpen, railAtEnd = isRail && dockSide, onClosePane = {
                             forceDual = false
                             container.settings.setDualPane(false)
                         })
@@ -497,7 +495,12 @@ fun AppRoot() {
                 }
                 Column(
                     // Above the keyboard too, or messages from the text editor would hide behind it.
-                    Modifier.align(Alignment.BottomCenter).aboveKeyboard().padding(horizontal = 12.dp).widthIn(max = 640.dp),
+                    Modifier.align(Alignment.BottomCenter).aboveKeyboard().then(
+                        // Folded, the screens run on under the dock: messages stay above it.
+                        if (com.trydent.files.ui.components.LocalBottomOverlay.current > 0.dp)
+                            Modifier.navigationBarsPadding().padding(bottom = com.trydent.files.ui.components.LocalBottomOverlay.current)
+                        else Modifier,
+                    ).padding(horizontal = 12.dp).widthIn(max = 640.dp),
                 ) {
                     AnimatedVisibility(
                         // Not over the transfer's own screen, which shows all of it.
@@ -556,112 +559,145 @@ fun AppRoot() {
     RootDialogsHost()
 }
 
-/** The bar the tabs sit in when folded, above the system's own inset (Material's short navigation bar). */
-private val BarHeight = 64.dp
-
 /**
- * The tabs and the screens. Folded, the tabs are a bar along the bottom; on a window that gets a
- * rail (unfolded), they're a rail down the right side, under the right thumb. The screens keep
- * one slot either way, so folding and unfolding keeps their state. They're clipped to their own
- * area, so a page sliding in or out never passes over the tabs.
+ * The tabs and the screens. Folded, the tabs are a floating pill along the bottom; on a window that
+ * gets a rail (unfolded), they're a dock that is either a pill across the top or a card down the
+ * right side, under the right thumb, and the dock's own button moves it between the two (see
+ * [WideDock]). The screens keep one slot either way, so folding, unfolding and moving the dock keep
+ * their state. They're clipped to their own area, so a page sliding in or out never passes over the
+ * tabs. They jump to their new room at once when the dock moves; the dock travels over them.
  */
 @Composable
 private fun NavFrame(
-    type: NavigationSuiteType,
-    cornerFab: CornerFabHost?,
     rail: Boolean,
-    items: @Composable () -> Unit,
-    itemArrangement: Arrangement.Vertical,
-    railHeader: @Composable () -> Unit,
+    side: Boolean,
+    cornerFab: CornerFabHost?,
+    tabs: List<Tab>,
+    selected: Tab,
+    onSelect: (Tab) -> Unit,
+    actions: List<DockAction>,
+    onToggle: (() -> Unit)?,
     content: @Composable () -> Unit,
 ) {
-    val direction = LocalLayoutDirection.current
-    // NavigationSuite's rail always pads for the start edge's insets. Laid out mirrored it takes
-    // the end edge's instead; what's inside it goes back to the normal direction.
-    val mirrored = if (direction == LayoutDirection.Ltr) LayoutDirection.Rtl else LayoutDirection.Ltr
+    val density = LocalDensity.current
+    val sys = WindowInsets.systemBars
+    val topInset = sys.getTop(density)
+    val bottomInset = sys.getBottom(density)
+    val rightInset = sys.getRight(density, LayoutDirection.Ltr)
+    val onSide = !rail || side
+    // 0 = across the top, 1 = down the side. Springs between them; folding or unfolding just sets it.
+    val move = remember { Animatable(if (onSide) 1f else 0f) }
+    LaunchedEffect(side) { if (rail) move.animateTo(if (side) 1f else 0f, Dock.motion()) }
+    LaunchedEffect(rail) { move.snapTo(if (onSide) 1f else 0f) }
+    // The screens as drawn, for the dock to frost while it moves over them.
+    val screensLayer = rememberGraphicsLayer()
+    var screensOrigin by remember { mutableStateOf(IntOffset.Zero) }
     // The insets the tabs take care of, so the screens don't pad for them again.
-    val bottomInset = WindowInsets.systemBars.getBottom(LocalDensity.current)
-    val covered = if (rail) WindowInsets.systemBars.only(WindowInsetsSides.End)
-    else WindowInsets.systemBars.only(WindowInsetsSides.Bottom).add(WindowInsets(bottom = BarHeight))
+    // Folded, the screens run on under the dock (their lists pad for it, see LocalBottomOverlay),
+    // unless the mini player is up: it sits above the dock, and the screens above it.
+    val audioUp = LocalAppContainer.current.audio.active
+    val underDock = !rail && !audioUp
+    val covered = when {
+        underDock -> WindowInsets(0)
+        !rail -> WindowInsets.systemBars.only(WindowInsetsSides.Bottom).add(WindowInsets(bottom = Dock.BottomRoom))
+        side -> WindowInsets.systemBars.only(WindowInsetsSides.End)
+        else -> WindowInsets.systemBars.only(WindowInsetsSides.Top)
+    }
     Surface(
         Modifier.fillMaxSize(),
         color = NavigationSuiteScaffoldDefaults.containerColor,
         contentColor = NavigationSuiteScaffoldDefaults.contentColor,
     ) {
-        Layout(
-            contents = listOf(
-                {
-                    CompositionLocalProvider(LocalLayoutDirection provides if (rail) mirrored else direction) {
-                        NavigationSuite(
-                            navigationSuiteType = type,
-                            verticalArrangement = itemArrangement,
-                            primaryActionContent = { CompositionLocalProvider(LocalLayoutDirection provides direction, railHeader) },
-                            content = { CompositionLocalProvider(LocalLayoutDirection provides direction, items) },
-                        )
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val w = constraints.maxWidth
+            val h = constraints.maxHeight
+            val margin = with(density) { Dock.Margin.roundToPx() }
+            val card = with(density) {
+                IntRect(w - rightInset - margin - Dock.CardWidth.roundToPx(), topInset + margin, w - rightInset - margin, h - bottomInset - margin)
+            }
+            Layout(
+                contents = listOf(
+                    {
+                        // The mini player sits under the screens, so they get shorter instead of covered.
+                        // On a rail it also takes the navigation bar's inset, which the screens then skip.
+                        val audio = LocalAppContainer.current.audio
+                        val miniInsets = if (rail) WindowInsets.systemBars.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                        else WindowInsets(0)
+                        Column(
+                            Modifier
+                                .consumeWindowInsets(covered)
+                                .clipToBounds()
+                                .drawWithContent {
+                                    screensLayer.record { this@drawWithContent.drawContent() }
+                                    drawLayer(screensLayer)
+                                },
+                        ) {
+                            Box(
+                                Modifier.weight(1f).fillMaxWidth().clipToBounds().then(
+                                    if (rail && audio.active) Modifier.consumeWindowInsets(WindowInsets.systemBars.only(WindowInsetsSides.Bottom))
+                                    else Modifier,
+                                ),
+                            ) {
+                                CompositionLocalProvider(
+                                    com.trydent.files.ui.components.LocalBottomOverlay provides if (underDock) Dock.BottomRoom else 0.dp,
+                                    content = content,
+                                )
+                            }
+                            MiniPlayer(miniInsets)
+                        }
+                    },
+                    {
+                        if (rail) WideDock(
+                            progress = { move.value },
+                            side = side,
+                            tabs = tabs,
+                            selected = selected,
+                            onSelect = onSelect,
+                            actions = actions,
+                            onToggle = onToggle,
+                            card = card,
+                            pillTop = topInset + margin,
+                            backdrop = screensLayer,
+                            backdropOrigin = { screensOrigin },
+                        ) else BottomDock(tabs, selected, onSelect)
+                    },
+                    { if (rail && side) cornerFab?.content?.let { f -> AnimatedContent(f, label = "corner fab") { it() } } },
+                ),
+                modifier = Modifier.fillMaxSize(),
+            ) { (screens, dock, corner), c ->
+                when {
+                    !rail -> {
+                        val room = if (underDock) 0 else bottomInset + Dock.BottomRoom.roundToPx()
+                        val body = screens.first().measure(Constraints.fixed(w, (h - room).coerceAtLeast(0)))
+                        val bar = dock.first().measure(c.copy(minWidth = 0, minHeight = 0))
+                        layout(w, h) {
+                            screensOrigin = IntOffset.Zero
+                            body.placeRelative(0, 0)
+                            bar.place((w - bar.width) / 2, h - bottomInset - 4.dp.roundToPx() - bar.height)
+                        }
                     }
-                },
-                {
-                    // The mini player sits under the screens, so they get shorter instead of covered.
-                    // On a rail it also takes the navigation bar's inset, which the screens then skip.
-                    val audio = LocalAppContainer.current.audio
-                    val miniInsets = if (rail) WindowInsets.systemBars.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
-                    else WindowInsets(0)
-                    Column(Modifier.consumeWindowInsets(covered).clipToBounds()) {
-                        Box(
-                            Modifier.weight(1f).fillMaxWidth().clipToBounds().then(
-                                if (rail && audio.active) Modifier.consumeWindowInsets(WindowInsets.systemBars.only(WindowInsetsSides.Bottom))
-                                else Modifier,
-                            ),
-                        ) { content() }
-                        MiniPlayer(miniInsets)
+                    else -> {
+                        val bodyTop = if (side) 0 else topInset + margin + Dock.PillHeight.roundToPx() + 4.dp.roundToPx()
+                        val bodyW = if (side) (card.left - margin).coerceAtLeast(0) else w
+                        val body = screens.first().measure(Constraints.fixed(bodyW, (h - bodyTop).coerceAtLeast(0)))
+                        val bar = dock.first().measure(Constraints.fixed(w, h))
+                        // The button sits at the bottom of the card, centred on it; it opens up and to the left.
+                        // Not when the tabs (stacked from the top on a short window) would reach it.
+                        val fabSize = 56.dp.roundToPx()
+                        val bottomY = card.bottom - 12.dp.roundToPx()
+                        val centerX = card.left + card.width / 2
+                        val fab = if (cornerFab != null && side) corner.firstOrNull()?.measure(
+                            Constraints(maxWidth = (centerX + fabSize / 2).coerceAtLeast(0), maxHeight = bottomY.coerceAtLeast(0)),
+                        ) else null
+                        layout(w, h) {
+                            screensOrigin = IntOffset(0, bodyTop)
+                            body.place(0, bodyTop)
+                            bar.place(0, 0)
+                            fab?.place(centerX + fabSize / 2 - fab.width, bottomY - fab.height)
+                        }
                     }
-                },
-                { if (rail) cornerFab?.content?.let { f -> AnimatedContent(f, label = "corner fab") { it() } } },
-            ),
-            modifier = Modifier.fillMaxSize(),
-        ) { (tabs, screens, corner), c ->
-            val w = c.maxWidth
-            val h = c.maxHeight
-            val bar = tabs.first().measure(c.copy(minWidth = 0, minHeight = 0))
-            if (rail) {
-                val body = screens.first().measure(Constraints.fixed((w - bar.width).coerceAtLeast(0), h))
-                // The button sits at the bottom of the rail, centred on it; it opens up and to the left.
-                // Not when the tabs (stacked from the top on a short window) would reach it.
-                val fabSize = 56.dp.roundToPx()
-                val bottomY = h - bottomInset - 16.dp.roundToPx()
-                val fab = if (cornerFab != null) corner.firstOrNull()?.measure(
-                    Constraints(maxWidth = (w - bar.width / 2 + fabSize / 2).coerceAtLeast(0), maxHeight = bottomY.coerceAtLeast(0)),
-                ) else null
-                layout(w, h) {
-                    body.placeRelative(0, 0)
-                    bar.placeRelative(w - bar.width, 0)
-                    fab?.place(w - bar.width / 2 + fabSize / 2 - fab.width, bottomY - fab.height)
-                }
-            } else {
-                val body = screens.first().measure(Constraints.fixed(w, (h - bar.height).coerceAtLeast(0)))
-                layout(w, h) {
-                    body.placeRelative(0, 0)
-                    bar.placeRelative(0, h - bar.height)
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun RailActions(onSearch: () -> Unit, dualAvailable: Boolean, dual: Boolean, onToggleDual: () -> Unit) {
-    // The rail's header slot keeps to one side: span the collapsed rail's width so the button
-    // centers over the tab icons.
-    Column(Modifier.width(96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Tip("Search") { FloatingActionButton(onClick = onSearch) { Icon(Icons.Rounded.Search, "Search") } }
-        if (dualAvailable) {
-            Spacer(Modifier.height(8.dp))
-            TipIconButton(
-                if (dual) Icons.Rounded.ViewAgenda else Icons.Rounded.VerticalSplit,
-                if (dual) "One pane" else "Two panes",
-                onClick = onToggleDual,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }

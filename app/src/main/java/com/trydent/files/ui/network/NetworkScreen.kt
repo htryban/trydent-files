@@ -22,7 +22,7 @@ import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import com.trydent.files.ui.components.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
@@ -126,7 +126,7 @@ fun NetworkScreen() {
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
-            LargeTopAppBar(
+            com.trydent.files.ui.components.TabTopBar(
                 title = { Text("Network & cloud") },
                 actions = {
                     TipIconButton(Icons.Rounded.Search, "Search everywhere", onClick = { nav.search(SearchOrigin(scope = SearchScope.Everywhere)) })
@@ -141,7 +141,7 @@ fun NetworkScreen() {
     ) { pad ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().widthIn(max = 960.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding(), bottom = 96.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + 24.dp),
         ) {
             if (accounts.isEmpty() && saved.isEmpty() && !anyCloud) item {
                 Surface(
