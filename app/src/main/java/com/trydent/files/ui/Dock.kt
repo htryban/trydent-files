@@ -53,6 +53,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
@@ -74,7 +75,14 @@ object Dock {
 
     /** Folded: the pill's height, and the room it keeps along the bottom above the system's inset. */
     val BottomHeight = 64.dp
-    val BottomRoom = BottomHeight + 8.dp
+    /**
+     * The pill's bottom edge sits this far above the screen's (LSPosed's: about 24dp), or just above
+     * the navigation bar when that is taller. With gestures the bar's inset is often 0 here.
+     */
+    val BottomLift = 24.dp
+    fun bottomGap(navBar: Dp): Dp = maxOf(BottomLift, navBar + 8.dp)
+    /** The room the dock covers along the bottom, past the navigation bar's own inset. */
+    fun bottomRoom(navBar: Dp): Dp = bottomGap(navBar) - navBar + BottomHeight + 8.dp
 
     /** Unfolded, as a pill across the top. */
     val PillHeight = 56.dp

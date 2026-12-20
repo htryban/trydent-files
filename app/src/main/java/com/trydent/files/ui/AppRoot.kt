@@ -583,6 +583,8 @@ private fun NavFrame(
     val sys = WindowInsets.systemBars
     val topInset = sys.getTop(density)
     val bottomInset = sys.getBottom(density)
+    val navBarDp = with(density) { bottomInset.toDp() }
+    val bottomRoom = Dock.bottomRoom(navBarDp)
     val rightInset = sys.getRight(density, LayoutDirection.Ltr)
     val onSide = !rail || side
     // 0 = across the top, 1 = down the side. Springs between them; folding or unfolding just sets it.
@@ -599,7 +601,7 @@ private fun NavFrame(
     val underDock = !rail && !audioUp
     val covered = when {
         underDock -> WindowInsets(0)
-        !rail -> WindowInsets.systemBars.only(WindowInsetsSides.Bottom).add(WindowInsets(bottom = Dock.BottomRoom))
+        !rail -> WindowInsets.systemBars.only(WindowInsetsSides.Bottom).add(WindowInsets(bottom = bottomRoom))
         side -> WindowInsets.systemBars.only(WindowInsetsSides.End)
         else -> WindowInsets.systemBars.only(WindowInsetsSides.Top)
     }
@@ -639,7 +641,7 @@ private fun NavFrame(
                                 ),
                             ) {
                                 CompositionLocalProvider(
-                                    com.trydent.files.ui.components.LocalBottomOverlay provides if (underDock) Dock.BottomRoom else 0.dp,
+                                    com.trydent.files.ui.components.LocalBottomOverlay provides if (underDock) bottomRoom else 0.dp,
                                     content = content,
                                 )
                             }
@@ -667,13 +669,13 @@ private fun NavFrame(
             ) { (screens, dock, corner), c ->
                 when {
                     !rail -> {
-                        val room = if (underDock) 0 else bottomInset + Dock.BottomRoom.roundToPx()
+                        val room = if (underDock) 0 else bottomInset + bottomRoom.roundToPx()
                         val body = screens.first().measure(Constraints.fixed(w, (h - room).coerceAtLeast(0)))
                         val bar = dock.first().measure(c.copy(minWidth = 0, minHeight = 0))
                         layout(w, h) {
                             screensOrigin = IntOffset.Zero
                             body.placeRelative(0, 0)
-                            bar.place((w - bar.width) / 2, h - bottomInset - 4.dp.roundToPx() - bar.height)
+                            bar.place((w - bar.width) / 2, h - Dock.bottomGap(navBarDp).roundToPx() - bar.height)
                         }
                     }
                     else -> {
