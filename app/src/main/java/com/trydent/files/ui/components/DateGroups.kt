@@ -38,9 +38,9 @@ fun SortSpec?.dateOf(): ((FileItem) -> Long)? = when (this?.by) {
     else -> null
 }
 
-/** The calendar day (local time) of a date; no date at all is [LocalDate.EPOCH]. */
+/** The calendar day (local time) of a date; no date at all is [Format.noDate]. */
 fun dayOf(ms: Long): LocalDate =
-    if (ms <= 0) LocalDate.EPOCH else Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
+    if (ms <= 0) Format.noDate else Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
 
 /** A run of neighbouring items from one day. */
 @Immutable
@@ -90,7 +90,7 @@ fun DayHeader(day: LocalDate, count: Int, selected: Boolean, onToggle: () -> Uni
 fun DayPickerDialog(days: Set<LocalDate>, onDismiss: () -> Unit, onPick: (LocalDate) -> Unit) {
     // The picker speaks UTC midnights.
     val utcDays = days.mapTo(HashSet()) { it.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }
-    val newest = days.filter { it != LocalDate.EPOCH }.maxOrNull()
+    val newest = days.filter { it != Format.noDate }.maxOrNull()
     val state = rememberDatePickerState(
         initialSelectedDateMillis = null,
         initialDisplayedMonthMillis = newest?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli(),

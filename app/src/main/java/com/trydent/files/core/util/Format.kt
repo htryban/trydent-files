@@ -60,9 +60,12 @@ object Format {
     private val weekdayMonthDay = DateTimeFormatter.ofPattern("EEE, MMM d")
     private val weekdayFull = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy")
 
+    /** The day that stands for "no date". Not LocalDate.EPOCH: that field only exists since Android 14. */
+    val noDate: LocalDate = LocalDate.ofEpochDay(0)
+
     /** A day's heading above its files (dateHeading is too coarse for that: "Mar 2024" for every day in March). */
     fun dayHeading(d: LocalDate): String {
-        if (d == LocalDate.EPOCH) return "No date"
+        if (d == noDate) return "No date"
         val today = LocalDate.now()
         return when {
             d == today -> "Today"

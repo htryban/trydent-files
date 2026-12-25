@@ -309,7 +309,7 @@ class Discovery(context: Context) {
                 override fun onServiceFound(info: NsdServiceInfo) = resolve(info, kind)
             }.also { l ->
                 runCatching {
-                    if (Build.VERSION.SDK_INT >= 31) nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, network, resolver, l)
+                    if (Build.VERSION.SDK_INT >= 33) nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, network, resolver, l)
                     else nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, l)
                 }
             }
