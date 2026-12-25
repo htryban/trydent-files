@@ -42,14 +42,14 @@ import com.trydent.files.ui.theme.Accent
 
 /**
  * The little toolbar over the divider between two panes: swap them, change the split's direction,
- * save the pair to Home. [stacked]: the divider is horizontal, so the bar lies along it.
+ * save the pair to Home. Without [onDirection] the direction is fixed. [stacked]: the divider is horizontal, so the bar lies along it.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun PaneMenu(
     stacked: Boolean,
     onSwap: () -> Unit,
-    onDirection: () -> Unit,
+    onDirection: (() -> Unit)?,
     onSave: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -60,13 +60,13 @@ fun PaneMenu(
     if (stacked) {
         HorizontalFloatingToolbar(expanded = true, modifier = modifier) {
             TipIconButton(swapIcon, swap, onSwap)
-            TipIconButton(directionIcon, direction, onDirection)
+            onDirection?.let { TipIconButton(directionIcon, direction, it) }
             TipIconButton(Icons.Rounded.AddToHomeScreen, "Save pair to Home", onSave)
         }
     } else {
         VerticalFloatingToolbar(expanded = true, modifier = modifier) {
             TipIconButton(swapIcon, swap, onSwap)
-            TipIconButton(directionIcon, direction, onDirection)
+            onDirection?.let { TipIconButton(directionIcon, direction, it) }
             TipIconButton(Icons.Rounded.AddToHomeScreen, "Save pair to Home", onSave)
         }
     }

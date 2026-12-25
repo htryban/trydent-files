@@ -27,7 +27,10 @@ object FileOpener {
      */
     suspend fun uriFor(
         context: Context, fs: FileSystem, item: FileItem, progress: ((Long) -> Unit)? = null,
-    ): Uri = FileProvider.getUriForFile(context, authority(context), readableFile(context, fs, item, progress))
+    ): Uri = uriOf(context, readableFile(context, fs, item, progress))
+
+    /** A content:// Uri for a file from [readableFile]. */
+    fun uriOf(context: Context, file: File): Uri = FileProvider.getUriForFile(context, authority(context), file)
 
     /**
      * What other apps get when files are dragged out to them: links to the [items] the app can read where

@@ -36,6 +36,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Upload
@@ -138,6 +139,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.rounded.PieChart
+import com.trydent.files.core.settings.AfterInstall
 import com.trydent.files.core.settings.CategoryViewStyle
 import com.trydent.files.core.settings.StorageCardStyle
 import com.trydent.files.ui.components.AppBottomSheet
@@ -179,6 +181,7 @@ fun SettingsScreen() {
     var access by remember { mutableStateOf(c.storage.hasAllFilesAccess) }
     var rootInfo by remember { mutableStateOf<String?>(null) }
     var sortDialog by remember { mutableStateOf(false) }
+    var afterInstallDialog by remember { mutableStateOf(false) }
     var startDialog by remember { mutableStateOf(false) }
     val volumes by produceState<List<Volume>>(emptyList()) { value = c.storage.volumes() }
     val listState = rememberLazyListState()
@@ -423,6 +426,13 @@ fun SettingsScreen() {
                 trailing = { Switch(checked = s.rootTrash, enabled = s.useTrash, onCheckedChange = c.settings::setRootTrash) },
             )
         }
+        entry("Browsing", "After installing an APK", "apk install installer delete file automatically ask keep package cleanup") {
+            GroupRow(
+                "After installing an APK", Icons.Rounded.Android, Accent.Green.tone(),
+                subtitle = s.afterInstall.label + "\nWhat happens to an APK file on this device once it's installed",
+                onClick = { afterInstallDialog = true },
+            )
+        }
         entry("Browsing", "Folders first", "folders top directories sort") {
             GroupRow(
                 "Folders first", Icons.Rounded.Folder, Accent.Teal.tone(),
@@ -446,12 +456,12 @@ fun SettingsScreen() {
             )
         }
         entry(
-            "Browsing", "Two panes when unfolded",
-            "dual pane split side by side fold foldable tablet wide Two folders side by side on wide screens, for quick copies between them",
+            "Browsing", "Two panes on wide screens",
+            "dual pane split side by side landscape unfolded fold foldable tablet wide Two folders side by side on wide screens, for quick copies between them",
         ) {
             GroupRow(
-                "Two panes when unfolded", Icons.Rounded.VerticalSplit, Accent.Blue.tone(),
-                subtitle = "Two folders side by side on wide screens, for quick copies between them",
+                "Two panes on wide screens", Icons.Rounded.VerticalSplit, Accent.Blue.tone(),
+                subtitle = "Two folders side by side when unfolded or in landscape, for quick copies between them",
                 onClick = { c.settings.setDualPane(!s.dualPane) },
                 trailing = { Switch(checked = s.dualPane, onCheckedChange = c.settings::setDualPane) },
             )
@@ -975,6 +985,9 @@ fun SettingsScreen() {
         onDismiss = { startDialog = false },
         onPick = { c.settings.setStartFolder(it); startDialog = false },
     )
+    if (afterInstallDialog) AfterInstallDialog(s.afterInstall, onDismiss = { afterInstallDialog = false }) {
+        c.settings.setAfterInstall(it); afterInstallDialog = false
+    }
     if (sortDialog) DefaultSortDialog(s.defaultSort, onDismiss = { sortDialog = false }) {
         c.settings.setDefaultSort(it); sortDialog = false
     }
@@ -1032,6 +1045,29 @@ private fun StartFolderDialog(current: FsLocation?, volumes: List<Volume>, onDis
         single = true,
         onDismiss = { choosing = false },
         onDone = { picks -> choosing = false; picks.singleOrNull()?.let(onPick) },
+    )
+}
+
+@Composable
+private fun AfterInstallDialog(current: AfterInstall, onDismiss: () -> Unit, onPick: (AfterInstall) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("After installing an APK") },
+        text = {
+            Column {
+                AfterInstall.entries.forEach { a ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPick(a) }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = a == current, onClick = null)
+                        Spacer(Modifier.width(12.dp))
+                        Text(a.label)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 

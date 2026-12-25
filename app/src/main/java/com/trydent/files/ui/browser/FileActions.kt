@@ -208,11 +208,20 @@ suspend fun openItem(
             }
             return
         }
-        val uri = FileOpener.uriFor(context, fs, item)
-        if (!FileOpener.open(context, uri, item.resolvedMime, ask, component)) c.ops.message("No app can open “${item.name}”")
+        if (!openHere(context, c, fs, item, ask, component)) c.ops.message("No app can open “${item.name}”")
     } catch (e: Exception) {
         c.ops.message("Couldn't open “${item.name}”: ${e.message}")
     }
+}
+
+/** Opens a file on this device in another app. An APK is watched: once installed, its file can go. */
+private suspend fun openHere(
+    context: Context, c: AppContainer, fs: FileSystem, item: FileItem, ask: Boolean, component: android.content.ComponentName?,
+): Boolean {
+    val file = FileOpener.readableFile(context, fs, item)
+    val apk = c.installedApks.describe(item, file)
+    return FileOpener.open(context, FileOpener.uriOf(context, file), item.resolvedMime, ask, component)
+        .also { if (it && apk != null) c.installedApks.opened(apk) }
 }
 
 /** Opens [item] with [choice] right after the user picked it as the default for its type. */
@@ -226,7 +235,7 @@ private suspend fun openWith(context: Context, c: AppContainer, item: FileItem, 
                 withContext(Dispatchers.Main) { FileOpener.open(context, uri, item.resolvedMime, choice.ask, choice.component) }
             }
         } else {
-            FileOpener.open(context, FileOpener.uriFor(context, fs, item), item.resolvedMime, choice.ask, choice.component)
+            openHere(context, c, fs, item, choice.ask, choice.component)
         }
     } catch (e: Exception) {
         c.ops.message("Couldn't open “${item.name}”: ${e.message}")

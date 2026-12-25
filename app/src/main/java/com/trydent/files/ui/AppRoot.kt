@@ -215,6 +215,10 @@ private fun startFolderToOpen(c: AppContainer, start: FsLocation?): FsLocation? 
 
 /** Wide enough for two file panes side by side (an unfolded foldable, a tablet, a phone in landscape). */
 private val DualPaneMinWidth = 800.dp
+/** On a phone on its side the panes may be narrower: it's the only way there to have two. */
+private val DualPaneMinWidthShort = 680.dp
+/** Shorter than this, a window has no height to spare (a phone on its side). */
+private val ShortHeight = 480.dp
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
@@ -284,7 +288,10 @@ fun AppRoot() {
     val holder = rememberSaveableStateHolder()
     val adaptive = currentWindowAdaptiveInfo()
     val windowWidth = currentWindowDpSize().width
-    val wide = windowWidth >= DualPaneMinWidth
+    val windowHeight = currentWindowDpSize().height
+    // Short and wide (a phone on its side): a rail on the side keeps the little height for files.
+    val short = windowHeight < ShortHeight
+    val wide = windowWidth >= if (short) DualPaneMinWidthShort else DualPaneMinWidth
     var forceDual by remember { mutableStateOf(false) } // debug: try the layout on a narrow screen
     val dual = (wide && settings.dualPane || forceDual) && nav.tab == Tab.Browse
     SideEffect { nav.dual = dual }
@@ -293,9 +300,6 @@ fun AppRoot() {
     // The phone's own touch-feedback setting still has the last word.
     val view = LocalView.current
     val navTick = { if (settings.navHaptics) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
-    val windowHeight = currentWindowDpSize().height
-    // Short and wide (a phone on its side): a rail on the side keeps the little height for files.
-    val short = windowHeight < 480.dp
     val suiteType = if (short && windowWidth >= 600.dp) NavigationSuiteType.WideNavigationRailCollapsed
     else NavigationSuiteScaffoldDefaults.navigationSuiteType(adaptive)
     // A full-window overlay (the photo viewer, the audio player) takes Back before the screens do.
@@ -464,8 +468,8 @@ fun AppRoot() {
             onSelect = { t -> navTick(); active.selectTab(t) },
             actions = buildList {
                 add(DockAction(Icons.Rounded.Search, "Search") { navTick(); active.search() })
-                // Short windows: the toggle doesn't fit; Settings has it. Off Browse it only keeps its place.
-                if (wide && !short) add(
+                // Off Browse it only keeps its place.
+                if (wide) add(
                     DockAction(
                         if (settings.dualPane) Icons.Rounded.ViewAgenda else Icons.Rounded.VerticalSplit,
                         if (settings.dualPane) "One pane" else "Two panes",
@@ -474,6 +478,7 @@ fun AppRoot() {
                 )
             },
             // A short window (a phone on its side) has no height to spare for a pill across the top.
+            compact = short,
             onToggle = if (short) null else ({ navTick(); container.settings.setDockSide(!settings.dockSide) }),
         ) {
             Box(Modifier.fillMaxSize()) {
@@ -557,6 +562,7 @@ fun AppRoot() {
     }
 
     RootDialogsHost()
+    com.trydent.files.ui.apk.InstalledApkHost()
 }
 
 /**
@@ -576,6 +582,7 @@ private fun NavFrame(
     selected: Tab,
     onSelect: (Tab) -> Unit,
     actions: List<DockAction>,
+    compact: Boolean,
     onToggle: (() -> Unit)?,
     content: @Composable () -> Unit,
 ) {
@@ -656,6 +663,7 @@ private fun NavFrame(
                             selected = selected,
                             onSelect = onSelect,
                             actions = actions,
+                            compact = compact,
                             onToggle = onToggle,
                             card = card,
                             pillTop = topInset + margin,
@@ -730,7 +738,9 @@ private val HandleTouch = 32.dp
 private fun BrowsePanes(nav: NavState, dual: Boolean, viewerOpen: Boolean, railAtEnd: Boolean, onClosePane: () -> Unit) {
     val container = LocalAppContainer.current
     val settings by container.settings.settings.collectAsStateWithLifecycle()
-    val stacked = settings.paneStacked
+    // One above the other, two panes on a phone on its side would be a few rows each.
+    val short = currentWindowDpSize().height < ShortHeight
+    val stacked = settings.paneStacked && !short
     // Local, so a swap shows in the frame it happens in; the stored value follows.
     var swapped by remember { mutableStateOf(settings.panesSwapped) }
     LaunchedEffect(settings.panesSwapped) { swapped = settings.panesSwapped }
@@ -1016,7 +1026,7 @@ private fun BrowsePanes(nav: NavState, dual: Boolean, viewerOpen: Boolean, railA
                     PaneMenu(
                         stacked = stacked,
                         onSwap = { menuOpen = false; swapSides() },
-                        onDirection = { menuOpen = false; container.settings.setPaneStacked(!stacked) },
+                        onDirection = if (short) null else ({ menuOpen = false; container.settings.setPaneStacked(!stacked) }),
                         onSave = { menuOpen = false; saving = true },
                     )
                 },

@@ -110,6 +110,8 @@ class AppContainer(val context: Context) {
         trash = trash,
         rootTrash = rootTrash,
     )
+    /** Offers to delete APK files once they are installed. */
+    val installedApks = com.trydent.files.core.apk.InstalledApkWatch(context, fileSystems, settings, ops)
     val rootAccess = RootAccess(context, root, settings, ops, scope)
     val modules = ModulesRepository(context, root)
     val moduleZips = ModuleZipScanner(context, scope, modules)

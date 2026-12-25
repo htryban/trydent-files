@@ -169,6 +169,8 @@ fun WideDock(
     selected: Tab,
     onSelect: (Tab) -> Unit,
     actions: List<DockAction>,
+    /** A short window: the card's buttons go two to a row, and its tabs shrink to fit. */
+    compact: Boolean,
     onToggle: (() -> Unit)?,
     card: IntRect,
     pillTop: Int,
@@ -252,8 +254,12 @@ fun WideDock(
         // the corner it sits in as a pill), the tabs below, icon over label, centred on the card's
         // height (in thumb reach) unless that would run into the buttons.
         val cardChipW = card.width - inner * 2
-        val cardChipH = Dock.CardChipHeight.roundToPx()
-        val headerBottom = card.top + inner + btn * buttonsM.size
+        val perRow = if (compact) 2 else 1
+        val headerBottom = card.top + inner + btn * ((buttonsM.size + perRow - 1) / perRow)
+        val tabRoom = card.bottom - inner - (headerBottom + inner * 2) - gap * (chipW.size - 1)
+        val cardChipH = Dock.CardChipHeight.roundToPx().let { full ->
+            if (compact && chipW.isNotEmpty()) (tabRoom / chipW.size).coerceIn(Dock.ChipHeight.roundToPx(), full) else full
+        }
         val column = cardChipH * chipW.size + gap * (chipW.size - 1).coerceAtLeast(0)
         val columnTop = maxOf(card.top + (card.height - column) / 2, headerBottom + inner * 2)
         val cardChips = chipW.indices.map { i ->
@@ -262,8 +268,15 @@ fun WideDock(
         }
         val btnLeft = card.left + (card.width - btn) / 2
         val cardButtons = buttonsM.indices.map { i ->
-            val y = card.top + inner + btn * (buttonsM.size - 1 - i)
-            IntRect(btnLeft, y, btnLeft + btn, y + btn)
+            if (compact && buttonsM.size > 1) {
+                val half = (card.width - inner) / 2
+                val left = card.left + inner / 2 + half * (i % 2)
+                val y = card.top + inner + btn * (i / 2)
+                IntRect(left, y, left + half, y + btn)
+            } else {
+                val y = card.top + inner + btn * (buttonsM.size - 1 - i)
+                IntRect(btnLeft, y, btnLeft + btn, y + btn)
+            }
         }
 
         fun mix(a: IntRect, b: IntRect) = IntRect(

@@ -79,6 +79,13 @@ enum class CategoryViewStyle(val label: String, val description: String) {
     Grouped("Grouped by folder", "One list with a heading for each folder"),
 }
 
+/** What happens to an APK file on this device once the app in it was installed from here. */
+enum class AfterInstall(val label: String) {
+    Ask("Ask every time"),
+    Delete("Delete it automatically"),
+    Keep("Keep it, don't ask"),
+}
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.System,
     val dynamicColor: Boolean = true,
@@ -94,6 +101,8 @@ data class AppSettings(
     val useTrash: Boolean = true,
     /** With the trash on, files only root can reach (app data, Android/data) go to a trash in /data/trydent-trash. */
     val rootTrash: Boolean = true,
+    /** The APK file after an install: ask, delete or keep (see core/apk/InstalledApkWatch). */
+    val afterInstall: AfterInstall = AfterInstall.Ask,
     val foldersFirst: Boolean = true,
     /** Sort order for folders without one of their own. */
     val defaultSort: SortSpec = SortSpec.DEFAULT,
@@ -192,6 +201,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val autoTailscale = booleanPreferencesKey("auto_tailscale")
         val useTrash = booleanPreferencesKey("use_trash")
         val rootTrash = booleanPreferencesKey("root_trash")
+        val afterInstall = stringPreferencesKey("after_install")
         val foldersFirst = booleanPreferencesKey("folders_first")
         val defaultSort = stringPreferencesKey("default_sort")
         val view = stringPreferencesKey("view_mode")
@@ -274,6 +284,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         autoTailscale = this[K.autoTailscale] ?: true,
         useTrash = this[K.useTrash] ?: true,
         rootTrash = this[K.rootTrash] ?: true,
+        afterInstall = this[K.afterInstall]?.let { runCatching { AfterInstall.valueOf(it) }.getOrNull() } ?: AfterInstall.Ask,
         foldersFirst = this[K.foldersFirst] ?: true,
         defaultSort = SortSpec.decode(this[K.defaultSort]) ?: SortSpec.DEFAULT,
         viewMode = this[K.view]?.let { runCatching { ViewMode.valueOf(it) }.getOrNull() } ?: ViewMode.List,
@@ -338,6 +349,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     fun setAutoTailscale(v: Boolean) = set { it[K.autoTailscale] = v }
     fun setUseTrash(v: Boolean) = set { it[K.useTrash] = v }
     fun setRootTrash(v: Boolean) = set { it[K.rootTrash] = v }
+    fun setAfterInstall(v: AfterInstall) = set { it[K.afterInstall] = v.name }
     fun setFoldersFirst(v: Boolean) = set { it[K.foldersFirst] = v }
     fun setDefaultSort(spec: SortSpec) = set { it[K.defaultSort] = spec.encode() }
     fun setViewMode(v: ViewMode) = set { it[K.view] = v.name }
