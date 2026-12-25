@@ -189,7 +189,12 @@ class SystemTrash(private val context: Context) {
     }
 
     private fun setTrashed(uri: Uri, trashed: Boolean) {
-        val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, if (trashed) 1 else 0) }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.IS_TRASHED, if (trashed) 1 else 0)
+            // A file an app wrote by its path stays "pending" until Android scans it, and pending wins over trashed:
+            // it would be hidden as .pending-..., missing from the trash, and gone in a week.
+            if (trashed) put(MediaStore.MediaColumns.IS_PENDING, 0)
+        }
         val n = resolver.update(uri, values, null, null)
         Log.i(TAG, "set trashed=$trashed on $uri: $n row(s)")
         if (n == 0) throw TrashException(if (trashed) "Couldn't move it to the trash" else "Couldn't restore it")
