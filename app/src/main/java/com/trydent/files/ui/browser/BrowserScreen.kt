@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
@@ -757,13 +758,14 @@ private fun TransferBar(destination: String, side: PaneSide, onCopy: () -> Unit,
                     PaneSide.Left -> Icons.AutoMirrored.Rounded.ArrowBack
                     PaneSide.Below -> Icons.Rounded.ArrowDownward
                     PaneSide.Above -> Icons.Rounded.ArrowUpward
+                    PaneSide.OtherScreen -> Icons.AutoMirrored.Rounded.OpenInNew
                 },
                 null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onTertiaryContainer,
             )
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    "To the other pane",
+                    if (side == PaneSide.OtherScreen) "To the other screen" else "To the other pane",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f),
                 )

@@ -71,6 +71,17 @@
             </intent-filter>
         </activity>
 
+        <!-- The file browser on the device's other screen (see ui/AppWindows.kt). One, in a task of its own. -->
+        <activity
+            android:name=".SecondWindowActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.trydent.files.second"
+            android:excludeFromRecents="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
+            android:supportsPictureInPicture="true"
+            android:windowSoftInputMode="adjustResize" />
 
         <!--
           "Open with" from other apps: the built-in viewers in a window of their own. One alias per kind,

@@ -11,11 +11,20 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.view.KeyEvent
+import android.view.MotionEvent
 import com.trydent.files.ui.AppRoot
+import com.trydent.files.ui.AppWindows
+import com.trydent.files.ui.LocalWindowId
 import com.trydent.files.ui.video.VideoPip
 import com.trydent.files.ui.theme.TrydentTheme
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
+    /** Which of the app's windows this is (see [AppWindows]); [SecondWindowActivity] is the other. */
+    protected open val windowId: String get() = AppWindows.MAIN
+    /** The folder to open in, instead of the start folder from Settings. */
+    protected open val startAt: com.trydent.files.core.vfs.FsLocation? get() = null
+
     /** A second copy the launcher stacked on the app's task: it closes at once (see [onCreate]). */
     private var duplicate = false
 
@@ -41,8 +50,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by container.settings.settings.collectAsStateWithLifecycle()
             TrydentTheme(settings.themeMode, settings.dynamicColor, settings.pureBlack) {
-                CompositionLocalProvider(LocalAppContainer provides container) {
-                    AppRoot()
+                CompositionLocalProvider(LocalAppContainer provides container, LocalWindowId provides windowId) {
+                    AppRoot(startAt)
                 }
             }
         }
@@ -65,6 +74,29 @@ class MainActivity : ComponentActivity() {
         if (parts.size == 3) ShowRequest.pending.value = ShowRequest.Show(com.trydent.files.core.vfs.FsLocation(parts[1], parts[2]), parts[0] == "folder")
     }
 
+    // Before the views get it: what a tap opens belongs to the window it was made in.
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) used()
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) used()
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        if (isTopResumedActivity && !duplicate) used()
+    }
+
+    private fun used() = AppWindows.used(windowId, (application as TrydentApp).container)
+
+    override fun onStart() {
+        super.onStart()
+        if (!duplicate) AppWindows.onStart(windowId)
+    }
+
     /** Home gesture, Recents or another app: the user left on purpose, so the app keeps its place. */
     private var leftOnPurpose = false
 
@@ -78,24 +110,25 @@ class MainActivity : ComponentActivity() {
         super.onUserLeaveHint()
         if (duplicate) return
         leftOnPurpose = true
-        VideoPip.onUserLeaveHint(this, (application as TrydentApp).container.video)
+        if (AppWindows.ownsPlayers(windowId)) VideoPip.onUserLeaveHint(this, (application as TrydentApp).container.video)
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        if (duplicate) return
+        if (duplicate || !AppWindows.ownsPlayers(windowId)) return
         VideoPip.onModeChanged(this, (application as TrydentApp).container.video, isInPictureInPictureMode)
     }
 
     override fun onStop() {
         super.onStop()
         if (duplicate) return
+        AppWindows.onStop(windowId)
         // Back out of the app (Android 12+ keeps the activity): the next launch opens at the start folder again.
         val container = (application as TrydentApp).container
-        if (!leftOnPurpose && !isChangingConfigurations && !isInPictureInPictureMode && AppStart.atBrowseRoot() &&
+        if (windowId == AppWindows.MAIN && !leftOnPurpose && !isChangingConfigurations && !isInPictureInPictureMode && AppStart.atBrowseRoot() &&
             container.settings.settings.value.startFolder != null
         ) AppStart.reset()
-        VideoPip.onStop(this, (application as TrydentApp).container.video)
+        if (AppWindows.ownsPlayers(windowId)) VideoPip.onStop(this, (application as TrydentApp).container.video)
     }
 
     /** The media notification opens the app with the full audio player. */
@@ -142,7 +175,7 @@ class MainActivity : ComponentActivity() {
             if (intent.getBooleanExtra("debug_keep_screen_on", false)) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-        intent.getStringExtra("debug_route")?.let { DebugBridge.send(it) }
+        intent.getStringExtra("debug_route")?.let { if (windowId == AppWindows.MAIN) DebugBridge.send(it) else DebugBridge.second?.invoke(it) }
         // "--es debug_trash /sdcard/x.jpg" / "--es debug_restore x.jpg": try Android's trash without its dialog (logcat SystemTrash).
         intent.getStringExtra("debug_trash")?.let { path ->
             val t = TrydentApp.instance.container.trash
@@ -194,6 +227,8 @@ object AppStart {
 /** Debug-only command channel from intents into the Compose navigation. */
 object DebugBridge {
     private val pending = ArrayDeque<String>()
+    /** The second window's navigation commands. */
+    var second: ((String) -> Unit)? = null
     var handler: ((String) -> Unit)? = null
         set(value) {
             field = value

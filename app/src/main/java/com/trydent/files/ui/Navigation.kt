@@ -90,7 +90,7 @@ enum class PaneCommand { Menu, Swap }
 class SplitRequest(val share: Float, val swapped: Boolean)
 
 /** Which way the other pane lies from a pane, for the transfer bar's arrow. */
-enum class PaneSide { Left, Right, Above, Below }
+enum class PaneSide { Left, Right, Above, Below, OtherScreen }
 
 /** The live progress pages, which folders opened from them stay above. */
 private val Route.isRunScreen get() = this is Route.TransferRunning || this is Route.BackupRunning
@@ -120,6 +120,10 @@ class NavState(
     var activePane by mutableIntStateOf(activePane)
     /** True while both Browse panes are on screen (set by the layout). */
     var dual by mutableStateOf(false)
+    /** Two panes in this window, while there is a window on each screen (else it's the setting). */
+    var ownSplit by mutableStateOf(false)
+    /** The window on the device's other screen, when there is one (see [AppWindows]). */
+    var otherWindow by mutableStateOf<NavState?>(null)
     /** A Settings section to scroll to (its key), until Settings has. */
     var settingsSection by mutableStateOf<String?>(null)
     /** A query to open Settings' search with (debug hook), until Settings has. */
@@ -202,13 +206,18 @@ class Navigator(private val state: NavState, val pane: Int) {
     val dual: Boolean get() = state.dual
     val isActivePane: Boolean get() = state.activePane == pane
 
-    /** Where the other pane is, when it shows a folder: the target of "copy to other side". */
+    /** Where the other pane (or the window on the other screen) is, when it shows a folder: the target of "copy to other side". */
     val otherLocation: FsLocation?
-        get() = if (!state.dual) null else (state.panes[1 - pane].lastOrNull() as? Route.Browse)?.location
+        get() {
+            val stack = if (state.dual) state.panes[1 - pane]
+            else state.otherWindow?.takeIf { it.tab == Tab.Browse }?.let { it.panes[it.activePane] }
+            return (stack?.lastOrNull() as? Route.Browse)?.location
+        }
 
     /** Which way the other pane lies from this one. */
     val otherSide: PaneSide
         get() {
+            if (!state.dual) return PaneSide.OtherScreen
             val atStart = (pane == 0) != state.swapped
             return if (state.stacked) (if (atStart) PaneSide.Below else PaneSide.Above)
             else if (atStart) PaneSide.Right else PaneSide.Left

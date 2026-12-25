@@ -12,6 +12,7 @@ import com.trydent.files.ui.network.icon
 import com.trydent.files.core.storage.CustomCategory
 import com.trydent.files.core.storage.PanePair
 import com.trydent.files.core.storage.PanePlace
+import com.trydent.files.ui.AppWindows
 import com.trydent.files.ui.NavState
 import com.trydent.files.ui.Route
 import com.trydent.files.ui.SplitRequest
@@ -94,6 +95,6 @@ fun NavState.openPair(pair: PanePair, c: AppContainer) {
     activePane = 0
     c.settings.setPaneStacked(pair.stacked)
     c.settings.setPanesSwapped(false)
-    c.settings.setDualPane(true)
+    if (AppWindows.secondOpen) ownSplit = true else c.settings.setDualPane(true)
     splitRequest = SplitRequest(pair.split, swapped = false)
 }

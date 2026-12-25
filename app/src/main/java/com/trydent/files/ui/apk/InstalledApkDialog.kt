@@ -41,7 +41,7 @@ import kotlinx.coroutines.launch
 
 /** After an APK opened from the app was installed: asks whether to delete the file, or deletes it (Settings › Browsing). */
 @Composable
-fun InstalledApkHost() {
+fun InstalledApkHost(show: Boolean) {
     val c = LocalAppContainer.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -62,7 +62,8 @@ fun InstalledApkHost() {
     val idle = progress == null
     LaunchedEffect(idle) { if (idle) c.installedApks.check() }
 
-    val apk = leftover ?: return
+    // With a window on each screen, only the one in use asks.
+    val apk = leftover?.takeIf { show } ?: return
     var always by remember(apk.opened) { mutableStateOf(false) }
     fun answer(delete: Boolean, always: Boolean) { scope.launch { c.installedApks.answer(apk, delete, always) } }
     AlertDialog(

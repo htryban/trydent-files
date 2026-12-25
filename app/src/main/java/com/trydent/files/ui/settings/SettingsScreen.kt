@@ -181,6 +181,8 @@ fun SettingsScreen() {
     var access by remember { mutableStateOf(c.storage.hasAllFilesAccess) }
     var rootInfo by remember { mutableStateOf<String?>(null) }
     var sortDialog by remember { mutableStateOf(false) }
+    val activity = androidx.activity.compose.LocalActivity.current
+    val otherDisplay = com.trydent.files.ui.rememberOtherDisplay(activity)
     var afterInstallDialog by remember { mutableStateOf(false) }
     var startDialog by remember { mutableStateOf(false) }
     val volumes by produceState<List<Volume>>(emptyList()) { value = c.storage.volumes() }
@@ -464,6 +466,22 @@ fun SettingsScreen() {
                 subtitle = "Two folders side by side when unfolded or in landscape, for quick copies between them",
                 onClick = { c.settings.setDualPane(!s.dualPane) },
                 trailing = { Switch(checked = s.dualPane, onCheckedChange = c.settings::setDualPane) },
+            )
+        }
+
+        if (otherDisplay != null || com.trydent.files.ui.AppWindows.secondOpen) entry(
+            "Browsing", "Use the other screen too", "second screen dual screen display monitor two screens window ayn thor both",
+        ) {
+            val open = com.trydent.files.ui.AppWindows.secondOpen
+            fun toggle() {
+                if (open) com.trydent.files.ui.AppWindows.closeSecond()
+                else if (otherDisplay != null && activity != null) com.trydent.files.ui.AppWindows.openSecond(activity, otherDisplay)
+            }
+            GroupRow(
+                "Use the other screen too", Icons.Rounded.VerticalSplit, Accent.Blue.tone(),
+                subtitle = "A second window over there, to copy and move files between the two screens",
+                onClick = ::toggle,
+                trailing = { Switch(checked = open, onCheckedChange = { toggle() }) },
             )
         }
 

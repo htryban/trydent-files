@@ -134,6 +134,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import com.trydent.files.BuildConfig
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.CloseFullscreen
 import com.trydent.files.DebugBridge
 import com.trydent.files.AppStart
 import com.trydent.files.core.vfs.LocalFileSystem
@@ -219,31 +221,41 @@ private val DualPaneMinWidth = 800.dp
 private val DualPaneMinWidthShort = 680.dp
 /** Shorter than this, a window has no height to spare (a phone on its side). */
 private val ShortHeight = 480.dp
+/** Shorter than this, the side dock puts its buttons two to a row, or they push the tabs off its end. */
+private val CompactDockHeight = 640.dp
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
-fun AppRoot() {
+fun AppRoot(startAt: FsLocation? = null) {
     val container = LocalAppContainer.current
+    val windowId = LocalWindowId.current
+    val second = windowId == AppWindows.SECOND
+    val inUse = AppWindows.isActive(windowId)
     val settings by container.settings.settings.collectAsStateWithLifecycle()
     val primaryPath = container.storage.primaryPath
     // Wait for the stored settings (the splash screen covers this), so the start folder is known
     // before the first screen and there's no Home -> folder transition.
     if (!settings.loaded) return
     // Not lifecycle-bound: the reset happens while the app is stopped, so it is in place before it shows again.
-    val generation by AppStart.generation.collectAsState()
+    val starts by AppStart.generation.collectAsState()
+    val generation = if (second) 0 else starts
     val nav = rememberSaveable(generation, saver = NavState.saver(primaryPath)) {
-        NavState.initial(primaryPath, startFolderToOpen(container, settings.startFolder))
+        NavState.initial(primaryPath, startFolderToOpen(container, if (second) startAt else settings.startFolder))
     }
     DisposableEffect(nav) {
-        AppStart.atBrowseRoot = { nav.tab == Tab.Browse && nav.panes[nav.activePane].size == 1 }
-        onDispose { AppStart.atBrowseRoot = { false } }
+        AppWindows.attach(windowId, nav)
+        if (!second) AppStart.atBrowseRoot = { nav.tab == Tab.Browse && nav.panes[nav.activePane].size == 1 }
+        onDispose {
+            AppWindows.detach(windowId, nav)
+            if (!second) AppStart.atBrowseRoot = { false }
+        }
     }
     val snackbar = remember { SnackbarHostState() }
     val toast = remember { DoneToastState() }
     val progress by container.ops.progress.collectAsStateWithLifecycle()
     val interrupted by container.ops.interrupted.collectAsStateWithLifecycle()
     val askBattery by container.ops.batteryAsk.collectAsStateWithLifecycle()
-    if (askBattery) {
+    if (askBattery && inUse) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { container.ops.answerBattery(false) },
             title = { Text("Keep long transfers running?") },
@@ -253,7 +265,7 @@ fun AppRoot() {
         )
     }
     val conflict by container.ops.conflict.collectAsStateWithLifecycle()
-    conflict?.let { c ->
+    conflict?.takeIf { inUse }?.let { c ->
         val one = c.names.size == 1
         val folders = c.names.size - c.replaceable
         androidx.compose.material3.AlertDialog(
@@ -293,7 +305,14 @@ fun AppRoot() {
     val short = windowHeight < ShortHeight
     val wide = windowWidth >= if (short) DualPaneMinWidthShort else DualPaneMinWidth
     var forceDual by remember { mutableStateOf(false) } // debug: try the layout on a narrow screen
-    val dual = (wide && settings.dualPane || forceDual) && nav.tab == Tab.Browse
+    // With a window on each screen, each has its own split, one pane to begin with: the other screen is the other pane.
+    val linked = second || AppWindows.secondOpen
+    LaunchedEffect(linked) { if (!linked) nav.ownSplit = false }
+    val wantsDual = if (linked) nav.ownSplit else settings.dualPane
+    fun setDual(on: Boolean) { if (linked) nav.ownSplit = on else container.settings.setDualPane(on) }
+    val otherWindow = AppWindows.otherThan(windowId)
+    SideEffect { nav.otherWindow = otherWindow }
+    val dual = (wide && wantsDual || forceDual) && nav.tab == Tab.Browse
     SideEffect { nav.dual = dual }
     val active = remember(nav.activePane) { Navigator(nav, nav.activePane) }
     // The light tick a tab gives under the finger (Settings › Appearance › Navigation haptics).
@@ -304,22 +323,26 @@ fun AppRoot() {
     else NavigationSuiteScaffoldDefaults.navigationSuiteType(adaptive)
     // A full-window overlay (the photo viewer, the audio player) takes Back before the screens do.
     // A viewer window opened from another app owns the players meanwhile (see ViewerActivity).
-    val external = com.trydent.files.ExternalViewing.count > 0
+    // With two windows, only one shows them.
+    val external = com.trydent.files.ExternalViewing.count > 0 || !AppWindows.ownsPlayers(windowId)
     val viewerOpen = !external && (container.viewer.session != null || container.audio.expanded || container.video.active)
     val scope = rememberCoroutineScope()
+    val activity = androidx.activity.compose.LocalActivity.current
+    val otherDisplay = rememberOtherDisplay(activity)
     val isRail = suiteType != NavigationSuiteType.NavigationBar &&
         suiteType != NavigationSuiteType.ShortNavigationBarCompact &&
         suiteType != NavigationSuiteType.ShortNavigationBarMedium
 
     LaunchedEffect(Unit) {
-        container.ops.messages.collect { snackbar.showSnackbar(it) }
+        container.ops.messages.collect { if (AppWindows.isActive(windowId)) snackbar.showSnackbar(it) }
     }
     LaunchedEffect(Unit) {
-        container.ops.done.collect { toast.show(it) }
+        container.ops.done.collect { if (AppWindows.isActive(windowId)) toast.show(it) }
     }
     // A message with an Undo button (after a move to the trash).
     LaunchedEffect(Unit) {
         container.ops.undo.collect { offer ->
+            if (!AppWindows.isActive(windowId)) return@collect
             snackbar.currentSnackbarData?.dismiss()
             if (snackbar.showSnackbar(offer.text, offer.label, withDismissAction = true) == androidx.compose.material3.SnackbarResult.ActionPerformed) offer.run()
         }
@@ -327,7 +350,7 @@ fun AppRoot() {
     // A backup notification was tapped (MainActivity): Backups, then that backup's history.
     val openBackup by BackupDeepLink.planId.collectAsState()
     LaunchedEffect(openBackup, active) {
-        val id = openBackup ?: return@LaunchedEffect
+        val id = openBackup?.takeIf { !second } ?: return@LaunchedEffect
         BackupDeepLink.planId.value = null
         if (nav.backupsTab) active.openBackups()
         else {
@@ -343,7 +366,7 @@ fun AppRoot() {
     // "Show in folder" from a viewer window opened by another app (MainActivity passes the request on).
     val show by com.trydent.files.ShowRequest.pending.collectAsState()
     LaunchedEffect(show) {
-        val req = show ?: return@LaunchedEffect
+        val req = show?.takeIf { !second } ?: return@LaunchedEffect
         com.trydent.files.ShowRequest.pending.value = null
         if (active.tab != Tab.Browse) active.selectTab(Tab.Browse)
         if (req.folder) active.browse(req.location) else active.reveal(req.location)
@@ -354,7 +377,13 @@ fun AppRoot() {
         onPauseOrDispose { }
     }
 
-    if (BuildConfig.DEBUG) {
+    if (BuildConfig.DEBUG && second) {
+        DisposableEffect(active) {
+            DebugBridge.second = { active.debugCommand(it, nav) }
+            onDispose { DebugBridge.second = null }
+        }
+    }
+    if (BuildConfig.DEBUG && !second) {
         DisposableEffect(active) {
             DebugBridge.handler = { cmd ->
                 when (cmd) {
@@ -370,6 +399,8 @@ fun AppRoot() {
                     }
                     "dual:force" -> forceDual = true
                     "dual:auto" -> forceDual = false
+                    "second" -> activity?.let { a -> AppWindows.otherDisplay(a, AppWindows.displayOf(a))?.let { AppWindows.openSecond(a, it) } }
+                    "second:close" -> AppWindows.closeSecond()
                     // "start:<fsId>:<path>" sets the folder to open at start, "start:" clears it; "startreset" acts as if the user backed out.
                     "startreset" -> if (settings.startFolder != null) AppStart.reset()
                     "viewer:close" -> container.viewer.close()
@@ -378,7 +409,9 @@ fun AppRoot() {
                     "info:open" -> com.trydent.files.ui.viewer.InfoPanelDebug.commands.tryEmit(true)
                     "info:close" -> com.trydent.files.ui.viewer.InfoPanelDebug.commands.tryEmit(false)
                     // "xfer:<fsId>|<path>|<destFsId>|<destFolder>" copies one item there as a background transfer.
-                    else -> if (cmd.startsWith("xfer:")) scope.launch {
+                    // "displays:<id>,<id>": the only displays the second window may use.
+                    else -> if (cmd.startsWith("displays:")) AppWindows.debugDisplays = cmd.removePrefix("displays:").split(',').mapNotNull { it.toIntOrNull() }.toSet().ifEmpty { null }
+                    else if (cmd.startsWith("xfer:")) scope.launch {
                         val (fsId, path, destFs, destPath) = cmd.removePrefix("xfer:").split('|')
                         val item = runCatching { container.fileSystems.find(fsId)!!.stat(path) }.getOrNull() ?: return@launch
                         container.ops.transfer(listOf(item), com.trydent.files.core.vfs.FsLocation(destFs, destPath), move = false)
@@ -449,8 +482,13 @@ fun AppRoot() {
     val density = LocalDensity.current
     val sys = WindowInsets.systemBars
     val tabsHeight = 68.dp * tabs.size
-    val tabsBottom = if (short) with(density) { sys.getTop(this).toDp() } + 8.dp + 48.dp * 3 + 16.dp + tabsHeight
-    else (windowHeight + tabsHeight) / 2
+    val underButtons = with(density) { sys.getTop(this).toDp() } + 8.dp + 48.dp * 3 + 16.dp + tabsHeight
+    val compactDock = windowHeight < CompactDockHeight
+    val tabsBottom = when {
+        short -> underButtons
+        compactDock -> maxOf(underButtons, (windowHeight + tabsHeight) / 2)
+        else -> (windowHeight + tabsHeight) / 2
+    }
     val fabTop = windowHeight - with(density) { sys.getBottom(this).toDp() } - 20.dp - 56.dp
     val cornerFab = if (isRail && dockSide && tabsBottom + 8.dp <= fabTop) cornerHost else null
     Box(Modifier.fillMaxSize()) {
@@ -471,14 +509,21 @@ fun AppRoot() {
                 // Off Browse it only keeps its place.
                 if (wide) add(
                     DockAction(
-                        if (settings.dualPane) Icons.Rounded.ViewAgenda else Icons.Rounded.VerticalSplit,
-                        if (settings.dualPane) "One pane" else "Two panes",
+                        if (wantsDual) Icons.Rounded.ViewAgenda else Icons.Rounded.VerticalSplit,
+                        if (wantsDual) "One pane" else "Two panes",
                         shown = nav.tab == Tab.Browse,
-                    ) { container.settings.setDualPane(!settings.dualPane) },
+                    ) { setDual(!wantsDual) },
+                )
+                if (second) add(DockAction(Icons.Rounded.CloseFullscreen, "Close this window") { AppWindows.closeSecond() })
+                else if (AppWindows.secondOpen) add(DockAction(Icons.Rounded.CloseFullscreen, "Close the window on the other screen") { AppWindows.closeSecond() })
+                else if (otherDisplay != null && activity != null) add(
+                    DockAction(Icons.AutoMirrored.Rounded.OpenInNew, "Open on the other screen too") {
+                        if (!AppWindows.openSecond(activity, otherDisplay)) container.ops.message("The other screen doesn't take a second window")
+                    },
                 )
             },
             // A short window (a phone on its side) has no height to spare for a pill across the top.
-            compact = short,
+            compact = compactDock,
             onToggle = if (short) null else ({ navTick(); container.settings.setDockSide(!settings.dockSide) }),
         ) {
             Box(Modifier.fillMaxSize()) {
@@ -493,7 +538,7 @@ fun AppRoot() {
                     holder.SaveableStateProvider(tab.name) {
                         if (tab == Tab.Browse) BrowsePanes(nav, dual, viewerOpen, railAtEnd = isRail && dockSide, onClosePane = {
                             forceDual = false
-                            container.settings.setDualPane(false)
+                            setDual(false)
                         })
                         else Pane(nav, tab, pane = nav.activePane, backEnabled = !viewerOpen)
                     }
@@ -561,8 +606,8 @@ fun AppRoot() {
         active.selectTab(Tab.Browse)
     }
 
-    RootDialogsHost()
-    com.trydent.files.ui.apk.InstalledApkHost()
+    if (inUse) RootDialogsHost()
+    com.trydent.files.ui.apk.InstalledApkHost(show = inUse)
 }
 
 /**
