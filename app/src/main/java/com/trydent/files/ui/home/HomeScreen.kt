@@ -54,7 +54,6 @@ import androidx.compose.foundation.shape.CircleShape
 import com.trydent.files.core.search.SearchOrigin
 import androidx.compose.material.icons.rounded.SdCard
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
@@ -76,6 +75,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -412,6 +412,15 @@ fun HomeScreen() {
             "Storage map", Icons.Rounded.Dashboard, Accent.Blue.tone(),
             subtitle = "See what takes up space",
             onClick = { nav.push(Route.StorageMap) }, trailing = { Chevron() },
+        )
+    }
+    toolRows["live-logs"] = {
+        val log by c.liveLogs.state.collectAsStateWithLifecycle()
+        GroupRow(
+            "Live logs", Icons.Rounded.Terminal, Accent.Slate.tone(),
+            subtitle = if (log.phase == com.trydent.files.core.livelog.LogPhase.Idle) "Collect, search and save the device log"
+            else "Collecting · ${java.text.NumberFormat.getIntegerInstance().format(log.lines)} lines",
+            onClick = { nav.push(Route.LiveLogs) }, trailing = { Chevron() },
         )
     }
     toolRows["apk-cleanup"] = {

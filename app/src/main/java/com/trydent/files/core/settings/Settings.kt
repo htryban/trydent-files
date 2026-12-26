@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -97,6 +98,18 @@ data class AppSettings(
     val quietCopy: Boolean = true,
     /** Backups and transfers turn Tailscale on when a server answers only through it (see core/net/Tailscale.hold). */
     val autoTailscale: Boolean = true,
+    /** Live logs: the size the stored log lines are kept under, in MB. */
+    val liveLogMaxMb: Int = 200,
+    /** Live logs: how long lines are kept, in hours. */
+    val liveLogMaxHours: Int = 24,
+    /** Live logs: on start, also take what logd still holds from the last few minutes. */
+    val liveLogBacklog: Boolean = true,
+    /** Live logs: which logd buffers to read (main, system, crash, events). */
+    val liveLogBuffers: Set<String> = setOf("main", "system", "crash"),
+    /** Live logs: the default "My apps" list, as package names. */
+    val liveLogApps: Set<String> = emptySet(),
+    /** Live logs: the scope Start used last is "My apps" (else Everything). */
+    val liveLogMyApps: Boolean = false,
     /** Deleting on this device moves files to Android's trash (30 days) instead of deleting them for good. */
     val useTrash: Boolean = true,
     /** With the trash on, files only root can reach (app data, Android/data) go to a trash in /data/trydent-trash. */
@@ -199,6 +212,12 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val copyForOtherApps = booleanPreferencesKey("copy_for_other_apps")
         val quietCopy = booleanPreferencesKey("quiet_copy")
         val autoTailscale = booleanPreferencesKey("auto_tailscale")
+        val liveLogMaxMb = intPreferencesKey("livelog_max_mb")
+        val liveLogMaxHours = intPreferencesKey("livelog_max_hours")
+        val liveLogBacklog = booleanPreferencesKey("livelog_backlog")
+        val liveLogBuffers = stringSetPreferencesKey("livelog_buffers")
+        val liveLogApps = stringSetPreferencesKey("livelog_apps")
+        val liveLogMyApps = booleanPreferencesKey("livelog_my_apps")
         val useTrash = booleanPreferencesKey("use_trash")
         val rootTrash = booleanPreferencesKey("root_trash")
         val afterInstall = stringPreferencesKey("after_install")
@@ -282,6 +301,12 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         copyForOtherApps = this[K.copyForOtherApps] ?: true,
         quietCopy = this[K.quietCopy] ?: true,
         autoTailscale = this[K.autoTailscale] ?: true,
+        liveLogMaxMb = this[K.liveLogMaxMb] ?: 200,
+        liveLogMaxHours = this[K.liveLogMaxHours] ?: 24,
+        liveLogBacklog = this[K.liveLogBacklog] ?: true,
+        liveLogBuffers = this[K.liveLogBuffers]?.takeIf { it.isNotEmpty() } ?: setOf("main", "system", "crash"),
+        liveLogApps = this[K.liveLogApps].orEmpty(),
+        liveLogMyApps = this[K.liveLogMyApps] ?: false,
         useTrash = this[K.useTrash] ?: true,
         rootTrash = this[K.rootTrash] ?: true,
         afterInstall = this[K.afterInstall]?.let { runCatching { AfterInstall.valueOf(it) }.getOrNull() } ?: AfterInstall.Ask,
@@ -347,6 +372,12 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     fun setCopyForOtherApps(v: Boolean) = set { it[K.copyForOtherApps] = v }
     fun setQuietCopy(v: Boolean) = set { it[K.quietCopy] = v }
     fun setAutoTailscale(v: Boolean) = set { it[K.autoTailscale] = v }
+    fun setLiveLogMaxMb(v: Int) = set { it[K.liveLogMaxMb] = v }
+    fun setLiveLogMaxHours(v: Int) = set { it[K.liveLogMaxHours] = v }
+    fun setLiveLogBacklog(v: Boolean) = set { it[K.liveLogBacklog] = v }
+    fun setLiveLogBuffers(v: Set<String>) = set { it[K.liveLogBuffers] = v }
+    fun setLiveLogApps(v: Set<String>) = set { it[K.liveLogApps] = v }
+    fun setLiveLogMyApps(v: Boolean) = set { it[K.liveLogMyApps] = v }
     fun setUseTrash(v: Boolean) = set { it[K.useTrash] = v }
     fun setRootTrash(v: Boolean) = set { it[K.rootTrash] = v }
     fun setAfterInstall(v: AfterInstall) = set { it[K.afterInstall] = v.name }

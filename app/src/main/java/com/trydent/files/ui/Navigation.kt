@@ -69,6 +69,8 @@ sealed interface Route {
     @Serializable data object AppLogs : Route
     /** The log files of one app, by package name. */
     @Serializable data class AppLogFiles(val pkg: String) : Route
+    /** Live logs: logcat collected on demand, searched and saved. */
+    @Serializable data object LiveLogs : Route
     /** Scheduled backups: the list of plans. */
     @Serializable data object Backups : Route
     /** Edits a backup: [planId] for an existing one, else a new one made from [template]. */
@@ -361,7 +363,7 @@ class Navigator(private val state: NavState, val pane: Int) {
     }
 }
 
-/** Debug hook: "tab:<Tab>", "browse:<fsId>:<path>", "text:<fsId>:<path>", "category:<Category>", "modules", "lsposed", "apks", "apk:<path>", "modzips", "modzip:<path>", "storagemap", "trash", "backups", "backupnew:<Template>", "backupedit:<id>", "backuphistory:<id>", "applogs", "applogs:<pkg>", "pdf:<fsId>:<path>", "search", "settings:<section>", "settingsearch:<query>", "pill:sheet", "updatecheck", "updatesource:<url>", "cloudsignin:<dropbox|onedrive>", "exclusions", "panemenu", "panes:<swap|stacked|side>", "pairsave:<name>", "pair:<id or name>", "pane:<0|1>", "back". */
+/** Debug hook: "tab:<Tab>", "browse:<fsId>:<path>", "text:<fsId>:<path>", "category:<Category>", "modules", "lsposed", "apks", "apk:<path>", "modzips", "modzip:<path>", "storagemap", "livelogs", "trash", "backups", "backupnew:<Template>", "backupedit:<id>", "backuphistory:<id>", "applogs", "applogs:<pkg>", "pdf:<fsId>:<path>", "search", "settings:<section>", "settingsearch:<query>", "pill:sheet", "updatecheck", "updatesource:<url>", "cloudsignin:<dropbox|onedrive>", "exclusions", "panemenu", "panes:<swap|stacked|side>", "pairsave:<name>", "pair:<id or name>", "pane:<0|1>", "back". */
 fun Navigator.debugCommand(cmd: String, state: NavState) {
     val (verb, arg) = cmd.substringBefore(':') to cmd.substringAfter(':', "")
     when (verb) {
@@ -385,6 +387,7 @@ fun Navigator.debugCommand(cmd: String, state: NavState) {
         "modzips" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.ModuleZips) }
         "modzip" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.ModuleZipVersions(FsLocation(LocalFileSystem.ID, arg))) }
         "trash" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.Trash) }
+        "livelogs" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.LiveLogs) }
         "storagemap" -> { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.StorageMap) }
         "backups" -> { if (state.backupsTab) openBackups() else { if (tab != Tab.Browse) selectTab(Tab.Browse); push(Route.Backups) } }
         "backupnew" -> BackupTemplate.entries.firstOrNull { it.name.equals(arg, true) }?.let {

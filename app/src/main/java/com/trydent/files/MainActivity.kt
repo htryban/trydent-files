@@ -45,6 +45,7 @@ open class MainActivity : ComponentActivity() {
         applyDebugExtras(intent)
         expandAudioIfAsked(intent)
         openBackupIfAsked(intent)
+        openLiveLogsIfAsked(intent)
         resumeIfAsked(intent)
         showIfAsked(intent)
         setContent {
@@ -63,6 +64,7 @@ open class MainActivity : ComponentActivity() {
         applyDebugExtras(intent)
         expandAudioIfAsked(intent)
         openBackupIfAsked(intent)
+        openLiveLogsIfAsked(intent)
         resumeIfAsked(intent)
         showIfAsked(intent)
     }
@@ -140,6 +142,14 @@ open class MainActivity : ComponentActivity() {
     private fun openBackupIfAsked(intent: Intent?) {
         intent?.getStringExtra(com.trydent.files.core.autobackup.BackupRules.EXTRA_OPEN_BACKUP)?.let {
             com.trydent.files.ui.autobackup.BackupDeepLink.planId.value = it
+        }
+    }
+
+    /** The live logs notification opens the Live logs screen. */
+    private fun openLiveLogsIfAsked(intent: Intent?) {
+        if (intent?.getBooleanExtra(com.trydent.files.core.livelog.LiveLogService.EXTRA_OPEN, false) == true) {
+            intent.removeExtra(com.trydent.files.core.livelog.LiveLogService.EXTRA_OPEN)
+            com.trydent.files.ui.livelog.LiveLogDeepLink.open.value = true
         }
     }
 

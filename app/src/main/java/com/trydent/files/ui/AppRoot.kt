@@ -363,6 +363,14 @@ fun AppRoot(startAt: FsLocation? = null) {
             a is com.trydent.files.core.autobackup.PlanActivity.Scanning || a is com.trydent.files.core.autobackup.PlanActivity.Copying
         active.push(if (running) Route.BackupRunning(id) else Route.BackupHistory(id))
     }
+    // The live logs notification was tapped (MainActivity).
+    val openLiveLogs by com.trydent.files.ui.livelog.LiveLogDeepLink.open.collectAsState()
+    LaunchedEffect(openLiveLogs, active) {
+        if (!openLiveLogs || second) return@LaunchedEffect
+        com.trydent.files.ui.livelog.LiveLogDeepLink.open.value = false
+        if (active.tab != Tab.Browse) active.selectTab(Tab.Browse)
+        if (active.top != Route.LiveLogs) active.push(Route.LiveLogs)
+    }
     // "Show in folder" from a viewer window opened by another app (MainActivity passes the request on).
     val show by com.trydent.files.ShowRequest.pending.collectAsState()
     LaunchedEffect(show) {
@@ -1207,6 +1215,7 @@ private fun Pane(nav: NavState, tab: Tab, pane: Int, backEnabled: Boolean, corne
                 entry<Route.ModuleZips> { ScreenFrame { ModuleZipCleanupScreen() } }
                 entry<Route.Trash> { ScreenFrame { com.trydent.files.ui.trash.TrashScreen() } }
                 entry<Route.StorageMap> { ScreenFrame { StorageMapScreen() } }
+                entry<Route.LiveLogs> { ScreenFrame { com.trydent.files.ui.livelog.LiveLogsScreen() } }
                 entry<Route.Backups> { ScreenFrame { BackupsScreen() } }
                 entry<Route.BackupEditor> { ScreenFrame { BackupEditorScreen(it.planId, it.template) } }
                 entry<Route.BackupHistory> { ScreenFrame { BackupHistoryScreen(it.planId) } }

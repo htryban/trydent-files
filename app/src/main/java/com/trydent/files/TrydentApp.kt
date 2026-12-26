@@ -149,6 +149,8 @@ class AppContainer(val context: Context) {
     val audio = AudioController(context) { ops.message(it) }
     /** The built-in video player: its session and in-process ExoPlayer, while a video is open. */
     val video = VideoController(context, fileSystems) { ops.message(it) }
+    /** Live logs: logcat collected as root while the user has it started, and its store. */
+    val liveLogs = com.trydent.files.core.livelog.LiveLogRepository(context, root, settings, scope)
     /** Scheduled backups to network shares, clouds and other volumes. */
     val backups: Backups = BackupManager(context, fileSystems, root, storage, ops, scope)
 
