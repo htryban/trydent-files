@@ -173,17 +173,20 @@ class LiveLogStore(context: Context) : SQLiteOpenHelper(context, "livelogs.db", 
         }
         if (removed > 0) {
             db.execSQL("INSERT INTO entries_fts(entries_fts) VALUES('optimize')")
-            db.execSQL("PRAGMA incremental_vacuum")
+            giveBackSpace(db)
             db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
         }
         return removed
     }
 
+    /** Returns freed pages to the file system. It answers with a row per page, which execSQL refuses; counting them runs it to the end. */
+    private fun giveBackSpace(db: SQLiteDatabase) { db.rawQuery("PRAGMA incremental_vacuum", null).use { it.count } }
+
     fun clear() {
         val db = writableDatabase
         db.delete("entries", null, null)
         db.execSQL("INSERT INTO entries_fts(entries_fts) VALUES('rebuild')")
-        db.execSQL("PRAGMA incremental_vacuum")
+        giveBackSpace(db)
     }
 
     // ---- Saved snapshots ----
