@@ -7,9 +7,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.util.Log
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.app.ServiceCompat
 import com.trydent.files.TrydentApp
+import com.trydent.files.core.ops.ForegroundNote
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +30,7 @@ class BackupService : Service() {
     private val jobs = HashMap<String, Job>()
     private var current: String? = null
     private var observing = false
+    private val note = ForegroundNote(this, BackupNotifications.ID_RUNNING)
 
     private fun manager() = (application as TrydentApp).container.backups as BackupManager
 
@@ -41,8 +41,8 @@ class BackupService : Service() {
         val m = manager()
         if (intent?.action == ACTION_CANCEL) {
             if (planId != null) m.cancel(planId)
-            // Started only to deliver the cancel: nothing to keep alive if nothing runs here.
-            if (synchronized(jobs) { jobs.isEmpty() }) stopSelf(startId)
+            // Started only to deliver the cancel: nothing to keep alive if nothing runs here, and no notification to keep.
+            if (synchronized(jobs) { jobs.isEmpty() }) { note.stop(); stopSelf(startId) }
             return START_NOT_STICKY
         }
         if (planId == null) { stopSelf(startId); return START_NOT_STICKY }
@@ -87,6 +87,7 @@ class BackupService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        note.stop()
         super.onDestroy()
     }
 
@@ -105,10 +106,7 @@ class BackupService : Service() {
                 val activity = all[id]?.activity ?: PlanActivity.Idle
                 val n = BackupNotifications.progress(this@BackupService, id, plan.name, m.destinationLabel(plan), activity,
                     plan.direction == PlanDirection.Download, others = (ids.size - 1).coerceAtLeast(0))
-                runCatching {
-                    if (NotificationManagerCompat.from(this@BackupService).areNotificationsEnabled())
-                        getSystemService(android.app.NotificationManager::class.java).notify(BackupNotifications.ID_RUNNING, n)
-                }
+                note.update(n)
             }
         }
     }
@@ -124,11 +122,11 @@ class BackupService : Service() {
         val m = manager()
         val plan = planId?.let { m.plan(it) }
         val n = BackupNotifications.progress(this, planId ?: "", name, plan?.let { m.destinationLabel(it) } ?: "the destination", activity, plan?.direction == PlanDirection.Download)
-        ServiceCompat.startForeground(this, BackupNotifications.ID_RUNNING, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        note.start(n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 
     private fun stopSelfClean() {
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        note.stop()
         stopSelf()
     }
 

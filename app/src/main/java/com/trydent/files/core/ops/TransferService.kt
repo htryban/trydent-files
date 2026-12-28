@@ -8,8 +8,6 @@ import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.trydent.files.TrydentApp
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +29,7 @@ class TransferService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var watching: Job? = null
     private var wake: PowerManager.WakeLock? = null
+    private val note = ForegroundNote(this, TransferNotifications.ID_RUNNING)
 
     private fun ops() = (application as TrydentApp).container.ops
 
@@ -39,17 +38,21 @@ class TransferService : Service() {
     /** Restart after a kill if a journaled job runs (see [OperationsManager.journaledRunning]). */
     private fun stickiness(ops: OperationsManager) = if (ops.journaledRunning) START_STICKY else START_NOT_STICKY
 
-    private fun startForeground(ops: OperationsManager, note: String? = null) {
-        ServiceCompat.startForeground(
-            this, TransferNotifications.ID_RUNNING,
-            TransferNotifications.progress(this, ops.progress.value, cancelIntent(this), note),
+    private fun startForeground(ops: OperationsManager, text: String? = null) {
+        note.start(
+            TransferNotifications.progress(this, ops.progress.value, cancelIntent(this), text),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val ops = ops()
-        if (intent?.action == ACTION_CANCEL) { ops.cancel(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_CANCEL) {
+            ops.cancel()
+            // Nothing runs: only a leftover notification can have sent this.
+            if (!ops.running.value) stopClean()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_TAILSCALE) { com.trydent.files.core.net.Tailscale.connect(); return stickiness(ops) }
         if (intent == null) {
             // Android restarted the service after the process was killed.
@@ -93,10 +96,7 @@ class TransferService : Service() {
                     .sample(2_000).collect { p ->
                     if (p == null) return@collect
                     val n = TransferNotifications.progress(this@TransferService, p, cancelIntent(this@TransferService))
-                    runCatching {
-                        if (NotificationManagerCompat.from(this@TransferService).areNotificationsEnabled())
-                            getSystemService(android.app.NotificationManager::class.java).notify(TransferNotifications.ID_RUNNING, n)
-                    }
+                    note.update(n)
                 }
             }
             ops.running.first { !it }
@@ -113,6 +113,7 @@ class TransferService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        note.stop()
         releaseWake()
         super.onDestroy()
     }
@@ -134,7 +135,7 @@ class TransferService : Service() {
 
     private fun stopClean() {
         releaseWake()
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        note.stop()
         stopSelf()
     }
 
