@@ -87,6 +87,13 @@ enum class AfterInstall(val label: String) {
     Keep("Keep it, don't ask"),
 }
 
+/** Which picker opens when another app asks for a file (needs the LSPosed hook, xposed/PickerHook). */
+enum class PickerMode(val label: String) {
+    System("Android's file picker"),
+    Ask("Ask every time"),
+    Trydent("Trydent Files"),
+}
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.System,
     val dynamicColor: Boolean = true,
@@ -116,6 +123,9 @@ data class AppSettings(
     val rootTrash: Boolean = true,
     /** The APK file after an install: ask, delete or keep (see core/apk/InstalledApkWatch). */
     val afterInstall: AfterInstall = AfterInstall.Ask,
+    /** This app's places are listed in Android's own file picker (core/provide/FilesProvider). */
+    val showInPicker: Boolean = true,
+    val pickerMode: PickerMode = PickerMode.System,
     val foldersFirst: Boolean = true,
     /** Sort order for folders without one of their own. */
     val defaultSort: SortSpec = SortSpec.DEFAULT,
@@ -221,6 +231,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         val useTrash = booleanPreferencesKey("use_trash")
         val rootTrash = booleanPreferencesKey("root_trash")
         val afterInstall = stringPreferencesKey("after_install")
+        val showInPicker = booleanPreferencesKey("show_in_picker")
+        val pickerMode = stringPreferencesKey("picker_mode")
         val foldersFirst = booleanPreferencesKey("folders_first")
         val defaultSort = stringPreferencesKey("default_sort")
         val view = stringPreferencesKey("view_mode")
@@ -310,6 +322,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         useTrash = this[K.useTrash] ?: true,
         rootTrash = this[K.rootTrash] ?: true,
         afterInstall = this[K.afterInstall]?.let { runCatching { AfterInstall.valueOf(it) }.getOrNull() } ?: AfterInstall.Ask,
+        showInPicker = this[K.showInPicker] ?: true,
+        pickerMode = this[K.pickerMode]?.let { runCatching { PickerMode.valueOf(it) }.getOrNull() } ?: PickerMode.System,
         foldersFirst = this[K.foldersFirst] ?: true,
         defaultSort = SortSpec.decode(this[K.defaultSort]) ?: SortSpec.DEFAULT,
         viewMode = this[K.view]?.let { runCatching { ViewMode.valueOf(it) }.getOrNull() } ?: ViewMode.List,
@@ -381,6 +395,8 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     fun setUseTrash(v: Boolean) = set { it[K.useTrash] = v }
     fun setRootTrash(v: Boolean) = set { it[K.rootTrash] = v }
     fun setAfterInstall(v: AfterInstall) = set { it[K.afterInstall] = v.name }
+    fun setShowInPicker(v: Boolean) = set { it[K.showInPicker] = v }
+    fun setPickerMode(v: PickerMode) = set { it[K.pickerMode] = v.name }
     fun setFoldersFirst(v: Boolean) = set { it[K.foldersFirst] = v }
     fun setDefaultSort(spec: SortSpec) = set { it[K.defaultSort] = spec.encode() }
     fun setViewMode(v: ViewMode) = set { it[K.view] = v.name }

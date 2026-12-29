@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Upload
@@ -140,6 +141,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.rounded.PieChart
 import com.trydent.files.core.settings.AfterInstall
+import com.trydent.files.core.settings.PickerMode
 import com.trydent.files.core.settings.CategoryViewStyle
 import com.trydent.files.core.settings.StorageCardStyle
 import com.trydent.files.ui.components.AppBottomSheet
@@ -183,6 +185,7 @@ fun SettingsScreen() {
     var sortDialog by remember { mutableStateOf(false) }
     val activity = androidx.activity.compose.LocalActivity.current
     val otherDisplay = com.trydent.files.ui.rememberOtherDisplay(activity)
+    var pickerModeDialog by remember { mutableStateOf(false) }
     var afterInstallDialog by remember { mutableStateOf(false) }
     var startDialog by remember { mutableStateOf(false) }
     val volumes by produceState<List<Volume>>(emptyList()) { value = c.storage.volumes() }
@@ -501,6 +504,21 @@ fun SettingsScreen() {
                         else -> "${s.defaultApps.size} file types have a default app"
                     },
                 onClick = { nav.push(Route.DefaultApps) },
+            )
+        }
+        entry("Opening files", "Show in Android's file picker", "attach upload documents picker provider saf side menu nas drive cloud other apps") {
+            GroupRow(
+                "Show in Android's file picker", Icons.Rounded.AttachFile, Accent.Blue.tone(),
+                subtitle = "Your storage, servers and clouds in its ☰ menu",
+                onClick = { c.settings.setShowInPicker(!s.showInPicker) },
+                trailing = { Switch(checked = s.showInPicker, onCheckedChange = c.settings::setShowInPicker) },
+            )
+        }
+        entry("Opening files", "When an app asks for a file", "attach upload choose file picker default replace lsposed system framework documents") {
+            GroupRow(
+                "When an app asks for a file", Icons.Rounded.AttachFile, Accent.Purple.tone(),
+                subtitle = s.pickerMode.label + "\nNeeds LSPosed (System framework)",
+                onClick = { pickerModeDialog = true },
             )
         }
         // Only found by searching: they live on the Default apps screen.
@@ -1003,6 +1021,9 @@ fun SettingsScreen() {
         onDismiss = { startDialog = false },
         onPick = { c.settings.setStartFolder(it); startDialog = false },
     )
+    if (pickerModeDialog) PickerModeDialog(s.pickerMode, onDismiss = { pickerModeDialog = false }) {
+        c.settings.setPickerMode(it); pickerModeDialog = false
+    }
     if (afterInstallDialog) AfterInstallDialog(s.afterInstall, onDismiss = { afterInstallDialog = false }) {
         c.settings.setAfterInstall(it); afterInstallDialog = false
     }
@@ -1063,6 +1084,29 @@ private fun StartFolderDialog(current: FsLocation?, volumes: List<Volume>, onDis
         single = true,
         onDismiss = { choosing = false },
         onDone = { picks -> choosing = false; picks.singleOrNull()?.let(onPick) },
+    )
+}
+
+@Composable
+private fun PickerModeDialog(current: PickerMode, onDismiss: () -> Unit, onPick: (PickerMode) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("When an app asks for a file") },
+        text = {
+            Column {
+                PickerMode.entries.forEach { m ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPick(m) }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = m == current, onClick = null)
+                        Spacer(Modifier.width(12.dp))
+                        Text(m.label)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 

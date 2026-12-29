@@ -4,6 +4,12 @@
         <item name="android:windowBackground">@color/window_light</item>
     </style>
 
+    <!-- Over the app that asked for a file: its screen stays visible behind the "Choose a file with" sheet. -->
+    <style name="Theme.Trydent.Over" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
+
     <style name="Theme.Trydent.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/window_light</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash</item>

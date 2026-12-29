@@ -180,6 +180,31 @@
             </intent-filter>
         </activity-alias>
 
+        <!--
+          Choosing a file for another app. No intent filter: Android would never offer it (its own picker
+          has priority). The LSPosed hook (xposed/PickerHook) sends requests here while it is enabled,
+          which follows the setting (PickActivity.sync).
+        -->
+        <activity
+            android:name=".PickActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:theme="@style/Theme.Trydent.Over"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- This app's storage, servers and clouds in Android's own file picker; also hands out what PickActivity picked. -->
+        <provider
+            android:name=".core.provide.FilesProvider"
+            android:authorities="${applicationId}.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
         <!-- Where the browser sends the user back after signing in to Dropbox or OneDrive. -->
         <activity
             android:name=".core.cloud.oauth.OAuthRedirectActivity"

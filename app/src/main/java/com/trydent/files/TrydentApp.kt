@@ -201,6 +201,18 @@ class AppContainer(val context: Context) {
                 .map { listOf(it.builtInViewer, it.videoPlayer, it.audioPlayer, it.pdfViewer, it.textEditor) }
                 .distinctUntilChanged().collect { com.trydent.files.core.open.ViewerEntries.sync(context, settings.settings.value) }
         }
+        // Other apps' file requests: the picker activity follows its setting, Android's picker lists our places again when they change.
+        scope.launch {
+            settings.settings.filter { it.loaded }.map { it.pickerMode }.distinctUntilChanged()
+                .collect { com.trydent.files.PickActivity.sync(context, it) }
+        }
+        scope.launch {
+            combine(
+                settings.settings.filter { it.loaded }.map { it.showInPicker }.distinctUntilChanged(),
+                network.connections, drive.accounts, dropbox.accounts, onedrive.accounts,
+            ) { on, nets, d, b, o -> listOf(on, nets.map { it.name to it.fsId }, d.map { it.email }, b.map { it.id }, o.map { it.id }) }
+                .distinctUntilChanged().collect { com.trydent.files.core.provide.FilesProvider.rootsChanged(context) }
+        }
         // Our own changes reach the index right away; the rest is picked up on refresh.
         scope.launch { ops.changes.collect { index.changed(it) } }
     }
@@ -228,6 +240,7 @@ class TrydentApp : Application(), SingletonImageLoader.Factory {
         com.trydent.files.core.net.Tailscale.init(this)
         com.trydent.files.core.net.NetRoutes.init(this)
         container = AppContainer(this)
+        ready.countDown()
         container.updater.start()
         container.scope.launch(Dispatchers.IO) { runCatching { container.trash.sweep() } }
         FileOpener.cleanCache(this)
@@ -241,6 +254,12 @@ class TrydentApp : Application(), SingletonImageLoader.Factory {
         /** For debug hooks that have no container at hand. */
         lateinit var instance: TrydentApp
             private set
+
+        private val ready = java.util.concurrent.CountDownLatch(1)
+
+        /** For content providers: Android lets other apps in before [onCreate] has run. Null if it takes too long. */
+        fun awaitContainer(): AppContainer? =
+            if (ready.await(10, java.util.concurrent.TimeUnit.SECONDS)) instance.container else null
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =

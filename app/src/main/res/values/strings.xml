@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Shown by LSPosed Manager for the optional System UI hook (xposed/ClipboardHook). -->
-    <string name="xposed_description">Optional: hides Android\'s \"Copied\" clipboard popup when you copy files in Trydent Files. Scope: System UI. Other apps keep their popup. Turn it off in Settings › Browsing.</string>
+    <string name="xposed_description">Two optional extras. System UI: no \"Copied\" popup when you copy files in Trydent Files. System framework (after a reboot): Trydent Files can open when an app asks for a file. Both have a switch in the app\'s Settings.</string>
 </resources>

@@ -20,8 +20,14 @@ today. Dropbox and OneDrive are built but not yet tested against real accounts.
   built-in viewers ("Trydent Player", "Trydent Photos" and so on in Android's chooser).
 - **Copy to other apps:** copied files can also be pasted in other apps, like Messages
   (Settings › Browsing).
-- **Optional LSPosed module:** enable Trydent Files in LSPosed with the System UI scope to hide
-  Android's "Copied" clipboard popup for files copied in the app. Other apps keep theirs.
+- **Attach files in other apps:** your storage, servers and clouds are listed in the ☰ menu of
+  Android's own file picker (read-only, never root storage). No root needed.
+- **Optional LSPosed module**, with a scope for each of its two extras:
+  - System UI: hides Android's "Copied" clipboard popup for files copied in the app. Other apps
+    keep theirs.
+  - System framework (needs a reboot): Trydent Files can open instead of Android's picker when an
+    app asks for a file. Off until you choose it in Settings › Opening files › When an app asks
+    for a file.
 - **Sorting:** by name, date, size or type, folders first or mixed. The default is date, newest
   first. Each folder can keep its own order.
 - **Root:** browse the whole file system through a root service (libsu). The app detects the
