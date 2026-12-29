@@ -31,8 +31,11 @@ public class PickerHook extends XposedModule {
     static final String PKG = "com.trydent.files";
     static final ComponentName PICKER = new ComponentName(PKG, PKG + ".PickActivity");
 
+    private ClassLoader systemServer;
+
     @Override
     public void onSystemServerStarting(SystemServerStartingParam param) {
+        systemServer = param.getClassLoader();
         try {
             Class<?> atms = param.getClassLoader().loadClass("com.android.server.wm.ActivityTaskManagerService");
             Field contextField = atms.getDeclaredField("mContext");
@@ -98,7 +101,41 @@ public class PickerHook extends XposedModule {
         } finally {
             Binder.restoreCallingIdentity(id);
         }
+        if (hiddenFrom(context, pick, Binder.getCallingUid())) return null;
         return new Intent(pick).setComponent(PICKER);
+    }
+
+    /**
+     * An app hider (Hide My Applist) keeps Trydent Files from this app: the start would fail with "no such
+     * activity", and the app couldn't read what was picked anyway. Android's ordinary package visibility also
+     * hides it from most apps, but gives way once an app has dealings with it; so grant that first (as Android
+     * does itself for the picked file), and what still can't see it is being kept from it.
+     */
+    private boolean hiddenFrom(Context context, Intent pick, int callerUid) {
+        try {
+            long id = Binder.clearCallingIdentity();
+            try {
+                int ourUid = context.getPackageManager().getActivityInfo(PICKER, 0).applicationInfo.uid;
+                ClassLoader cl = systemServer;
+                Class<?> pmi = Class.forName("android.content.pm.PackageManagerInternal", false, cl);
+                Object service = Class.forName("com.android.server.LocalServices", false, cl)
+                        .getMethod("getService", Class.class).invoke(null, pmi);
+                // (userId, intent, recipientAppId, visibleUid, direct)
+                pmi.getMethod("grantImplicitAccess", int.class, Intent.class, int.class, int.class, boolean.class)
+                        .invoke(service, 0, pick, callerUid % 100000, ourUid, true);
+            } finally {
+                Binder.restoreCallingIdentity(id);
+            }
+            // As the app itself: the call stays in this process, so its identity still counts.
+            context.getPackageManager().getActivityInfo(PICKER, 0);
+            return false;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            log(Log.INFO, TAG, "hidden from uid " + callerUid + "; Android's picker opens");
+            return true;
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "couldn't check visibility; Android's picker opens", t);
+            return true;
+        }
     }
 
     /** False for photos and videos only, which have a picker of their own, and for things that aren't files (contacts). */
