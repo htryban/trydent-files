@@ -102,7 +102,7 @@ class StorageOverview(
         } else context.contentResolver.query(uri, projection, selection, args, null)
         cursor?.use { c ->
             while (c.moveToNext()) {
-                val size = c.getLong(1)
+                val size = indexedSize(c.getLong(1), c.getString(0))
                 if (size <= 0) continue
                 var group = TypeGroup.ofName(c.getString(0)?.substringAfterLast('/') ?: "")
                 if (group == TypeGroup.Other) group = when (c.getInt(2)) {

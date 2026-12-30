@@ -1,5 +1,8 @@
 package com.trydent.files.core.storage
 
+import android.os.Bundle
+import android.os.Build
+import android.database.Cursor
 import android.content.ContentResolver
 import android.content.Context
 import android.os.Environment
@@ -191,6 +194,13 @@ object CategoryLayout {
 data class CategoryStats(val count: Int, val bytes: Long, val needsRoot: Boolean = false, val folders: Int = 0)
 
 /**
+ * A file's size as the media index has it, or from the file when the index has none: a file that was
+ * never scanned (an app that hides its files with .nomedia may skip that) is listed with a blank size.
+ */
+internal fun indexedSize(size: Long, path: String?): Long =
+    if (size > 0 || path == null) size else File(path).length()
+
+/**
  * Google-Files-style categories, from MediaStore (sees everything with "All files access").
  * For custom categories' sizes, root folders (outside shared storage, which MediaStore doesn't
  * index) are walked through the root file service instead.
@@ -317,10 +327,28 @@ class CategoryRepository(
 
     private fun escapeLike(s: String) = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
+    /**
+     * For folders, pending rows too: a file written by path stays pending until it's scanned, which
+     * may be never (see [indexedSize]), and Browse shows it. Before Android 11 there's no such argument.
+     */
+    private fun query(source: CategorySource, projection: Array<String>, sel: String, args: Array<String>, sort: String? = null): Cursor? =
+        if (source is CategorySource.Folders && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            resolver.query(
+                filesUri, projection,
+                Bundle().apply {
+                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, sel)
+                    putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args)
+                    if (sort != null) putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, sort)
+                    putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+                },
+                null,
+            )
+        } else resolver.query(filesUri, projection, sel, args, sort)
+
     suspend fun stats(source: CategorySource, showHidden: Boolean): CategoryStats = withContext(Dispatchers.IO) {
         val media = selection(source, showHidden)?.let { (sel, args) ->
             runCatching {
-                resolver.query(filesUri, arrayOf(MediaStore.MediaColumns.SIZE, dataCol), sel, args, null)?.use { cur ->
+                query(source, arrayOf(MediaStore.MediaColumns.SIZE, dataCol), sel, args)?.use { cur ->
                     var bytes = 0L
                     var count = 0
                     val gone = ArrayList<String>()
@@ -328,7 +356,7 @@ class CategoryRepository(
                         // Files deleted behind the media index's back don't count (see [items]).
                         val path = cur.getString(1)
                         if (path != null && !File(path).exists()) { gone += path; continue }
-                        bytes += cur.getLong(0)
+                        bytes += indexedSize(cur.getLong(0), path)
                         count++
                     }
                     forget(gone)
@@ -364,7 +392,7 @@ class CategoryRepository(
                 dataCol, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.MIME_TYPE,
             )
             val gone = ArrayList<String>()
-            resolver.query(filesUri, projection, sel, args, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { cur ->
+            query(source, projection, sel, args, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { cur ->
                 while (cur.moveToNext()) {
                     val path = cur.getString(0) ?: continue
                     // The media index keeps a file deleted behind its back (by a root tool, or a computer over
@@ -373,14 +401,16 @@ class CategoryRepository(
                     out += FileItem(
                         location = FsLocation(LocalFileSystem.ID, path),
                         isDirectory = false,
-                        size = cur.getLong(1),
-                        lastModified = cur.getLong(2) * 1000L,
+                        size = cur.getLong(1).takeIf { it > 0 } ?: st.st_size,
+                        lastModified = (cur.getLong(2).takeIf { it > 0 } ?: st.st_mtime) * 1000L,
                         addedAt = st.st_ctime * 1000L,
                         mimeType = cur.getString(3),
                     )
                 }
             }
             forget(gone)
+            // Never-scanned files have no date in the index, so its order isn't theirs.
+            if (source is CategorySource.Folders) out.sortByDescending { it.lastModified }
         }
         if (source is CategorySource.Builtin && source.category == Category.Logs) {
             if (!root.isGranted) return@withContext out
